@@ -1,0 +1,143 @@
+<!--
+Template for the README.md of every generated test.
+
+{title}, {link}, {description}  from the test specification
+{test}                          name of the test
+{stack}                         stack of the testobject, usrsctp or dcsctp
+{made_for}                      stack the test was made for
+
+Text between "if" and "end" only appears if one of the listed cases applies:
+
+link               the specification contains a link
+cross-check        the stack is not the one the test was made for
+usrsctp, dcsctp    stack of the testobject
+ipv4               the test uses 127.0.0.1, true for most tests
+two-ipv4           the test uses 127.0.0.1 and 127.0.0.2
+ipv6               the test uses ::1
+ipv4-and-ipv6      the test uses 127.0.0.1 and ::1
+bug, no-bug        the test has a condition or not
+
+All comments, including this one, are missing in the generated files.
+-->
+# {title}
+
+<!-- if link -->
+{link}
+
+<!-- end -->
+{description}
+
+<!-- if cross-check -->
+The test was made for {made_for}, and the explanations are about {made_for}. This variant
+runs the same test against {stack} instead, to cross-check it with a different stack.
+The expected result is NOT REPRODUCED.
+
+<!-- end -->
+## What the test programs do and do not do
+
+<!-- if ipv4 -->
+- They only use 127.0.0.1. The SCTP packets are sent over UDP, ports 9899 and 9900.
+<!-- end -->
+<!-- if two-ipv4 -->
+- They only use 127.0.0.1 and 127.0.0.2. The SCTP packets are sent over UDP, ports
+  9899 and 9900. The second address has to be added first and lasts until the next restart:
+  `sudo ifconfig lo0 alias 127.0.0.2 up` on macOS and FreeBSD,
+  `sudo ip addr add 127.0.0.2/8 dev lo` on Linux.
+<!-- end -->
+<!-- if ipv6 -->
+- They only use the local IPv6 address ::1, and 127.0.0.1 for the TCP connection
+  below. The SCTP packets are sent over UDP, ports 9899 and 9900. ::1 is missing if
+  IPv6 is switched off, for example in some containers.
+<!-- end -->
+<!-- if ipv4-and-ipv6 -->
+- They only use the local addresses 127.0.0.1 and ::1 (IPv6). The SCTP packets are
+  sent over UDP, ports 9899 and 9900. ::1 is missing if IPv6 is switched off, for
+  example in some containers.
+<!-- end -->
+<!-- if two-ipv4, ipv6, ipv4-and-ipv6 -->
+- In this test, usrsctp has to open its UDP port 9900 itself. It is then open on all
+  network interfaces while the testobject is running, but the testobject only accepts
+  associations at the addresses above.
+<!-- end -->
+- They communicate over a TCP connection, port 9898, to coordinate the test execution.
+- They do not read or write files and they do not start other programs.
+<!-- if usrsctp -->
+- They need nothing except the Rust standard library, usrsctp and pthread. The Rust
+  part contains NO `unsafe` code (verified by the compiler).
+<!-- end -->
+<!-- if dcsctp -->
+- The diagtool needs nothing except the Rust standard library. The testobject also
+  needs dcsctp and the crates listed in `Cargo.lock`. The files listed below contain
+  no `unsafe` code, which the compiler checks.
+<!-- end -->
+
+## Files
+
+The test consists of two small programs that run against each other. Start
+reading with `diagtool.rs`.
+
+| File | Content |
+|---|---|
+| `diagtool.rs` | the test, step by step: sends hand-made SCTP packets over UDP and decides about the result |
+<!-- if usrsctp -->
+| `testobject.c` | what the application on top of usrsctp does |
+| `diagtool_base.rs`, `testobject_base.c`, `testobject_base.h` | common code |
+<!-- end -->
+<!-- if dcsctp -->
+| `testobject.rs` | what the application on top of dcsctp does |
+| `diagtool_base.rs`, `testobject_base.rs` | common code |
+| `Cargo.toml`, `Cargo.lock` | the versions of dcsctp and of the crates it needs, identical in all tests |
+<!-- end -->
+
+## Build and run
+
+<!-- if usrsctp -->
+Requires Rust, a C compiler and an installed usrsctp.
+
+```
+rustc --edition 2024 -O -o diagtool diagtool.rs
+cc -O2 -o testobject testobject.c testobject_base.c -lusrsctp -lpthread
+
+./diagtool      # in the first terminal
+./testobject    # in the second terminal
+```
+
+With Homebrew on Apple silicon, add `-I/opt/homebrew/include
+-L/opt/homebrew/lib` to the `cc` command.
+<!-- end -->
+<!-- if dcsctp -->
+Requires Rust. Cargo downloads dcsctp and the crates it needs from crates.io.
+
+```
+rustc --edition 2024 -O -o diagtool diagtool.rs
+cargo build --release --locked
+
+./diagtool                     # in the first terminal
+./target/release/testobject    # in the second terminal
+```
+<!-- end -->
+
+## Result
+
+<!-- if bug -->
+The diagtool prints all packets and all reports of the testobject. The last line
+is the result:
+
+| Last line | Exit code | Meaning |
+|---|---|---|
+| `RESULT: REPRODUCED` | 0 | the problem described above has occurred |
+| `RESULT: NOT REPRODUCED` | 1 | the test is complete, the problem has not occurred |
+| `RESULT: ERROR, <reason>` | 2 | the run says nothing about the problem |
+<!-- end -->
+<!-- if no-bug -->
+The diagtool prints all packets and all reports of the testobject. There is no bug
+to reproduce, so the last line is `RESULT: NOT REPRODUCED` (exit code 1) if
+everything has worked. Otherwise, it is `RESULT: ERROR, <reason>` (exit code 2).
+<!-- end -->
+
+## Origin
+
+These programs were written by an AI, Claude by Anthropic,
+following a concept that Lothar May worked out together with Claude.
+
+License: MIT OR Apache-2.0

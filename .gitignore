@@ -1,0 +1,9 @@
+/target
+/generated/crosscheck/
+/generated/testbin/
+/generated/testlog/
+/generated/gist/
+/generated/selftest/
+/generated/testcode/*/*/diagtool
+/generated/testcode/*/*/testobject
+/generated/testcode/*/*/target/

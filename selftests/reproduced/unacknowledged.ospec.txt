@@ -1,0 +1,21 @@
+sctpoutlier 1
+test    unacknowledged
+title   A message remains unacknowledged
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool does not acknowledge anything,
+# and the testobject has to know that. The condition is fulfilled and the result is
+# always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=20ms
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+stop    diagtool  sctp.sack
+send    testobj   sctp.message sid=0 as ignored
+wait    diagtool  sctp.data of=ignored rtx>=3
+
+sync    observed
+check   testobj   sctp.status unack>=1   # the message was never acknowledged

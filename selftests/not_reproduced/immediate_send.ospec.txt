@@ -1,0 +1,20 @@
+sctpoutlier 1
+test    immediate_send
+title   A message is sent as soon as possible
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. Nothing prevents the testobject from sending
+# its message. The condition is not fulfilled and the result is always NOT
+# REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=20ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+send    testobj   sctp.message sid=0 as prompt
+sync    handed_over
+
+check   diagtool  no sctp.data of=prompt before sctp.heartbeat   # the message was not sent

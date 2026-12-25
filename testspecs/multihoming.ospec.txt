@@ -1,0 +1,40 @@
+sctpoutlier 1
+test    multihoming
+title   Smoke test of an association with two paths
+testobj usrsctp
+
+# Both sides have two addresses. usrsctp accepts messages on both paths, and it
+# uses the second path when the first one fails.
+
+setup   testobj   role=server
+setup   testobj   sctp.addrs=2
+setup   testobj   sctp.rto=20ms
+
+setup   diagtool  sctp.init streams=1 addrs=2
+connect diagtool
+
+# One message on each path.
+send    diagtool  sctp.data sid=0 as first
+send    diagtool  sctp.data sid=0 as second path=2
+wait    diagtool  sctp.sack cum_tsn>=second.tsn
+
+# As long as the first path works, usrsctp uses it.
+send    testobj   sctp.message sid=0 as direct
+wait    diagtool  sctp.data of=direct path=1
+
+# The first path fails. usrsctp still tries it first, but the retransmission has to
+# arrive on the second path.
+stop    diagtool  path=1
+sync    path_failed
+send    testobj   sctp.message sid=0 as moved
+wait    diagtool  sctp.data of=moved path=2
+
+# The first path works again, and usrsctp returns to it.
+resume  diagtool  path=1
+sync    path_works
+send    testobj   sctp.message sid=0 as back
+wait    diagtool  sctp.data of=back path=1
+
+# The application has received the messages of both paths.
+wait    testobj   sctp.message of=second
+close   diagtool  sctp.shutdown

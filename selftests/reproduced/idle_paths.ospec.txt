@@ -1,0 +1,22 @@
+sctpoutlier 1
+test    idle_paths
+title   An acknowledged message is not retransmitted on any path
+testobj usrsctp
+
+# Self test of sctpoutlier, not a bug. The first path uses IPv4 and the second one
+# IPv6, because every computer has these two addresses. The message is acknowledged
+# immediately, so there are only HEARTBEATs afterwards. The condition is fulfilled
+# and the result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.addrs=ipv4,ipv6
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1 addrs=ipv4,ipv6
+connect diagtool
+
+send    testobj   sctp.message sid=0 as once
+wait    diagtool  sctp.data of=once
+
+check   diagtool  no sctp.data rtx of=once before sctp.heartbeat   # there is no reason to send it again

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The README of a test. All of its text is in `base/README_test.md`, which also
+//! explains the placeholders and the cases.
+
+use super::{LINE_WIDTH, has_checks, wrap_paragraphs};
+use crate::spec::{Addresses, Spec, Stack};
+
+const TEMPLATE: &str = include_str!("../../base/README_test.md");
+
+pub fn readme(spec: &Spec, stack: Stack) -> String {
+    render(TEMPLATE, spec, stack)
+}
+
+/// Fills in the template. A mistake in it is a bug of the generator, so it panics
+/// instead of returning an error.
+fn render(template: &str, spec: &Spec, stack: Stack) -> String {
+    let mut text = String::new();
+    // Whether the text between "if" and "end" appears, `None` outside of it.
+    let mut block = None;
+    let mut lines = template.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("<!--") {
+            if block != Some(false) {
+                text.push_str(&fill_in(line, spec, stack));
+                text.push('\n');
+            }
+            continue;
+        }
+        let mut comment = line.to_owned();
+        while !comment.ends_with("-->") {
+            comment.push_str(lines.next().expect("a comment does not end"));
+        }
+        let comment = comment.trim_start_matches("<!--").trim_end_matches("-->");
+        let comment = comment.trim();
+        if let Some(cases) = comment.strip_prefix("if ") {
+            assert!(block.is_none(), "`if {cases}` is inside another `if`");
+            // Looks at all cases, so that an unknown one is always noticed.
+            let applying = cases.split(',').filter(|c| applies(c.trim(), spec, stack));
+            block = Some(applying.count() > 0);
+        } else if comment == "end" {
+            assert!(block.is_some(), "`end` without `if`");
+            block = None;
+        }
+    }
+    assert!(block.is_none(), "`if` without `end`");
+    text
+}
+
+fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
+    match case {
+        "link" => spec.link.is_some(),
+        "cross-check" => stack != spec.stack,
+        "usrsctp" => stack == Stack::Usrsctp,
+        "dcsctp" => stack == Stack::Dcsctp,
+        "ipv4" => spec.addresses == Addresses::Ipv4,
+        "two-ipv4" => spec.addresses == Addresses::TwoIpv4,
+        "ipv6" => spec.addresses == Addresses::Ipv6,
+        "ipv4-and-ipv6" => spec.addresses == Addresses::Ipv4AndIpv6,
+        "bug" => has_checks(spec),
+        "no-bug" => !has_checks(spec),
+        _ => panic!("unknown case `{case}`"),
+    }
+}
+
+/// Replaces the placeholders of a line. What is filled in is not searched again,
+/// because a title or a description may contain braces.
+fn fill_in(line: &str, spec: &Spec, stack: Stack) -> String {
+    let mut text = String::new();
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once('{') {
+        let (name, after) = after.split_once('}').expect("a placeholder does not end");
+        text.push_str(before);
+        text.push_str(&match name {
+            "title" => spec.title.clone(),
+            "link" => spec.link.clone().unwrap_or_default(),
+            "description" => wrap_paragraphs(&spec.description, LINE_WIDTH).join("\n"),
+            "test" => spec.name.clone(),
+            "stack" => stack.to_string(),
+            "made_for" => spec.stack.to_string(),
+            _ => panic!("unknown placeholder `{{{name}}}`"),
+        });
+        rest = after;
+    }
+    text + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> Spec {
+        let text = "sctpoutlier 1\ntest small\ntitle Small {test}\ntestobj dcsctp\n\
+                    setup testobj role=server\nsetup diagtool sctp.init streams=1\n\
+                    connect diagtool\n";
+        Spec::parse(text).unwrap()
+    }
+
+    #[test]
+    fn fills_in_the_template() {
+        let template = "<!-- two\nlines -->\n# {title}\n<!-- if link, usrsctp -->\n{test} with {stack}\n\
+                        <!-- end -->\n<!-- if bug -->\na bug\n<!-- end -->\nmade for {made_for}\n";
+        let head = "# Small {test}\n";
+        let end = "made for dcsctp\n";
+        let text = render(template, &spec(), Stack::Usrsctp);
+        assert_eq!(text, format!("{head}small with usrsctp\n{end}"));
+        let text = render(template, &spec(), Stack::Dcsctp);
+        assert_eq!(text, format!("{head}{end}"));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown case `ipv5`")]
+    fn notices_an_unknown_case() {
+        render(
+            "<!-- if dcsctp, ipv5 -->\n<!-- end -->\n",
+            &spec(),
+            Stack::Dcsctp,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown placeholder `{name}`")]
+    fn notices_an_unknown_placeholder() {
+        render("{name}\n", &spec(), Stack::Dcsctp);
+    }
+
+    #[test]
+    #[should_panic(expected = "`if` without `end`")]
+    fn notices_a_missing_end() {
+        render("<!-- if dcsctp -->\ntext\n", &spec(), Stack::Dcsctp);
+    }
+}

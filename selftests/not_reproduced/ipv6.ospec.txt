@@ -1,0 +1,25 @@
+sctpoutlier 1
+test    ipv6
+title   Messages are delivered over IPv6
+testobj usrsctp
+
+# Self test of sctpoutlier, not a bug. Both sides only use IPv6. The testobject
+# receives a message and sends one, so the conditions are never fulfilled and the
+# result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.addrs=ipv6
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1 addrs=ipv6
+connect diagtool
+
+send    diagtool  sctp.data sid=0 as question
+send    testobj   sctp.message sid=0 as answer
+sync    answered
+
+check   diagtool  no sctp.data of=answer before sctp.heartbeat   # the answer was not sent
+
+wait    testobj   sctp.message of=question or sctp.ended
+check   testobj   no sctp.message of=question                    # the question was not delivered

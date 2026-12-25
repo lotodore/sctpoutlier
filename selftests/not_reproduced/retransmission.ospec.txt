@@ -1,0 +1,21 @@
+sctpoutlier 1
+test    retransmission
+title   An unacknowledged message is retransmitted
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool does not acknowledge the
+# message, and every correct SCTP stack sends it again. The condition is not
+# fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=20ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+stop    diagtool  sctp.sack
+send    testobj   sctp.message sid=0 as repeated
+wait    diagtool  sctp.data of=repeated
+
+check   diagtool  no sctp.data rtx of=repeated before sctp.heartbeat   # the message was not sent again

@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Writes the generated code to disk, builds the two programs of a test with one
+//! compiler call each and collects the files for a gist. The compiler calls are the
+//! same as without this program, and every call is printed.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::LoadedSpec;
+use crate::generator::{File, generate as generate_files};
+use crate::spec::{Addresses, Stack};
+
+const TESTSPECS: &str = "testspecs";
+const SPEC_SUFFIX: &str = ".ospec.txt";
+const GENERATED: &str = "generated";
+
+pub struct Options {
+    pub usrsctp: Option<PathBuf>,
+    /// Source code to use instead of the version in `Cargo.toml`.
+    pub dcsctp: Option<PathBuf>,
+    pub dry_run: bool,
+    /// Warnings of the compilers in the code of a test are errors.
+    pub deny_warnings: bool,
+}
+
+/// A test for one stack, and where its files are.
+pub struct Test {
+    loaded: LoadedSpec,
+    spec_file: PathBuf,
+    pub stack: Stack,
+    /// Contains `testcode`, `crosscheck`, `testbin`, `testlog` and `gist`.
+    root: PathBuf,
+}
+
+impl Test {
+    /// Loads a test from `testspecs`, by default for the stack it was made for.
+    pub fn load(name: &str, stack: Option<Stack>) -> Result<Self> {
+        Self::load_file(&spec_file(name), stack, Path::new(GENERATED))
+    }
+
+    /// Loads a test for every stack it can run with.
+    pub fn load_variants(name: &str) -> Result<Vec<Self>> {
+        let stacks = supported_stacks(&spec_file(name))?;
+        let variants = stacks.into_iter().map(|s| Self::load(name, Some(s)));
+        variants.collect()
+    }
+
+    pub fn load_file(spec_file: &Path, stack: Option<Stack>, root: &Path) -> Result<Self> {
+        let loaded = LoadedSpec::load(spec_file)?;
+        let stack = stack.unwrap_or(loaded.spec.stack);
+        ensure!(
+            loaded.spec.supports(stack),
+            "{} uses `sctp.addrs`, which {stack} does not support",
+            loaded.spec.name
+        );
+        Ok(Self {
+            stack,
+            loaded,
+            spec_file: spec_file.to_path_buf(),
+            root: root.to_path_buf(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.loaded.spec.name
+    }
+
+    pub fn addresses(&self) -> Addresses {
+        self.loaded.spec.addresses
+    }
+
+    fn dir(&self, kind: &str) -> PathBuf {
+        self.root.join(kind).join(self.stack.to_string())
+    }
+
+    /// Whether the test runs with a different stack than the one it was made for.
+    fn is_cross_check(&self) -> bool {
+        self.stack != self.loaded.spec.stack
+    }
+
+    /// Directory of the code. `testcode` only contains what belongs to the bug, that
+    /// is the variant for the stack in the header of the specification.
+    fn code(&self) -> PathBuf {
+        let kind = match self.is_cross_check() {
+            true => "crosscheck",
+            false => "testcode",
+        };
+        self.dir(kind).join(self.name())
+    }
+
+    /// Path of the diagtool or the testobject.
+    pub fn program(&self, side: &str) -> PathBuf {
+        self.dir("testbin").join(format!("{}-{side}", self.name()))
+    }
+
+    /// Build directory of cargo. Every test needs its own one: cargo cannot tell the
+    /// packages of the tests apart, because they have the same name.
+    fn cargo_target(&self) -> PathBuf {
+        self.dir("testbin").join(format!("{}-target", self.name()))
+    }
+
+    /// Path of the log that is kept for one kind of result.
+    pub fn log_file(&self, result: &str) -> PathBuf {
+        let file = format!("{}-{result}.log", self.name());
+        self.dir("testlog").join(file)
+    }
+
+    /// The arguments of `cargo outlier` that select this test.
+    pub fn arguments(&self) -> String {
+        match self.is_cross_check() {
+            true => format!("{} --testobj {}", self.name(), self.stack),
+            false => self.name().to_owned(),
+        }
+    }
+
+    /// Returns the code that belongs to the specification.
+    fn expected_files(&self) -> Vec<File> {
+        generate_files(&self.loaded.spec, self.stack, &self.loaded.id())
+    }
+
+    fn print_id(&self) {
+        let (file, id) = (self.spec_file.display(), self.loaded.id());
+        println!("spec     {file}  id \"{id}\"");
+    }
+}
+
+fn spec_file(name: &str) -> PathBuf {
+    Path::new(TESTSPECS).join(format!("{name}{SPEC_SUFFIX}"))
+}
+
+/// The stacks a test can run with.
+pub fn supported_stacks(spec_file: &Path) -> Result<Vec<Stack>> {
+    let spec = LoadedSpec::load(spec_file)?.spec;
+    let stacks = Stack::ALL.into_iter();
+    Ok(stacks.filter(|stack| spec.supports(*stack)).collect())
+}
+
+/// The names of all tests in `testspecs`.
+pub fn all_tests() -> Result<Vec<String>> {
+    let files = spec_files(Path::new(TESTSPECS))?;
+    let names = files.iter().filter_map(|f| f.file_name()?.to_str());
+    let names = names.filter_map(|name| name.strip_suffix(SPEC_SUFFIX));
+    Ok(names.map(str::to_owned).collect())
+}
+
+/// All specifications in a directory, sorted by name.
+pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.to_string_lossy().ends_with(SPEC_SUFFIX) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Writes the code of a test.
+pub fn generate(test: &Test) -> Result<()> {
+    test.print_id();
+    let code = test.code();
+    fs::create_dir_all(&code).with_context(|| format!("cannot create {}", code.display()))?;
+    for file in test.expected_files() {
+        write(&code.join(file.name), &file.content)?;
+    }
+    println!("done     {}", code.display());
+    Ok(())
+}
+
+fn write(path: &Path, content: &str) -> Result<()> {
+    fs::write(path, content).with_context(|| format!("cannot write {}", path.display()))?;
+    println!("{:>5} lines  {}", content.lines().count(), path.display());
+    Ok(())
+}
+
+/// Builds the programs of a test. Generates the code first if there is none yet.
+pub fn build(test: &Test, options: &Options) -> Result<()> {
+    let code = test.code();
+    let arguments = test.arguments();
+    if code.is_dir() {
+        test.print_id();
+    } else {
+        generate(test)?;
+    }
+    // Only a warning, so that the code can be changed by hand for experiments.
+    for path in changed_files(&code, &test.expected_files())? {
+        eprintln!(
+            "warning: {} is not what `cargo outlier generate {arguments}` creates",
+            path.display()
+        );
+    }
+
+    let diagtool = test.program("diagtool");
+    let testobject = test.program("testobject");
+    if !options.dry_run {
+        fs::create_dir_all(test.dir("testbin"))?;
+        // Remove first: macOS kills a signed binary that is overwritten in place.
+        remove_if_present(&diagtool)?;
+        remove_if_present(&testobject)?;
+    }
+    let mut call = rust_call(&code, &diagtool);
+    if options.deny_warnings {
+        call.args(["-D", "warnings"]);
+    }
+    run("rust", &mut call, options.dry_run)?;
+    match test.stack {
+        Stack::Usrsctp => {
+            let prefix = find_usrsctp(options.usrsctp.as_deref())?;
+            println!("usrsctp  {}", prefix.display());
+            let mut call = c_call(&code, &prefix, &testobject);
+            if options.deny_warnings {
+                call.arg("-Werror");
+            }
+            run("c", &mut call, options.dry_run)?;
+        }
+        Stack::Dcsctp => {
+            let target = test.cargo_target();
+            // Only `cargo rustc` accepts arguments for the compiler, otherwise it does the same.
+            let command = match options.deny_warnings {
+                true => "rustc",
+                false => "build",
+            };
+            let mut call = cargo_call(command, &code, &target);
+            if let Some(dir) = &options.dcsctp {
+                let dir = find_dcsctp(dir)?;
+                println!("dcsctp   {}", dir.display());
+                // Unlike a `[patch]`, this leaves `Cargo.toml` and `Cargo.lock` alone.
+                call.arg("--config").arg(format!("paths=[{dir:?}]"));
+            }
+            if options.deny_warnings {
+                // Only for the testobject, not for the crates it needs.
+                call.args(["--", "-D", "warnings"]);
+            }
+            run("cargo", &mut call, options.dry_run)?;
+            if !options.dry_run {
+                let built = target.join("release/testobject");
+                fs::copy(&built, &testobject)
+                    .with_context(|| format!("cannot copy {}", built.display()))?;
+            }
+        }
+    }
+
+    if !options.dry_run {
+        println!("done     {}, {}", diagtool.display(), testobject.display());
+    }
+    Ok(())
+}
+
+/// Deletes programs and logs, and the code of a cross-check.
+pub fn clean(test: &Test) -> Result<()> {
+    for side in ["diagtool", "testobject"] {
+        remove_if_present(&test.program(side))?;
+    }
+    let target = test.cargo_target();
+    if target.exists() {
+        fs::remove_dir_all(&target)
+            .with_context(|| format!("cannot remove {}", target.display()))?;
+    }
+    if test.is_cross_check() && test.code().exists() {
+        fs::remove_dir_all(test.code())
+            .with_context(|| format!("cannot remove {}", test.code().display()))?;
+    }
+    remove_logs(test)
+}
+
+pub fn remove_logs(test: &Test) -> Result<()> {
+    for result in ["reproduced", "not-reproduced", "error"] {
+        remove_if_present(&test.log_file(result))?;
+    }
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    if path.exists() {
+        fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Finds files that differ from what the generator creates.
+fn changed_files(code: &Path, expected: &[File]) -> Result<Vec<PathBuf>> {
+    let mut changed = Vec::new();
+    for file in expected {
+        let path = code.join(file.name);
+        let content = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        if content != file.content.as_bytes() {
+            changed.push(path);
+        }
+    }
+    Ok(changed)
+}
+
+/// Collects the files that are published for a test, and nothing else. They are
+/// not uploaded.
+pub fn gist(test: &Test) -> Result<()> {
+    test.print_id();
+    let expected = test.expected_files();
+    let changed = changed_files(&test.code(), &expected)?;
+    ensure!(
+        changed.is_empty(),
+        "{} is not what `cargo outlier generate {}` creates",
+        changed[0].display(),
+        test.arguments()
+    );
+    let spec = &test.spec_file;
+    let mut files = vec![(
+        format!("{}{SPEC_SUFFIX}", test.name()),
+        fs::read_to_string(spec).with_context(|| format!("cannot read {}", spec.display()))?,
+    )];
+    files.extend(expected.into_iter().map(|f| (f.name.to_owned(), f.content)));
+    files.sort();
+    for (file, content) in &files {
+        check_plain_text(content).with_context(|| file.clone())?;
+    }
+
+    let gist = test.dir("gist").join(test.name());
+    fs::create_dir_all(&gist).with_context(|| format!("cannot create {}", gist.display()))?;
+    for (file, _) in &files {
+        remove_if_present(&gist.join(file))?;
+    }
+    if let Some(entry) = fs::read_dir(&gist)?.next() {
+        bail!(
+            "{} does not belong to the gist, please remove it",
+            entry?.path().display()
+        );
+    }
+    for (file, content) in &files {
+        write(&gist.join(file), content)?;
+    }
+    println!("done     {}, nothing has been uploaded", gist.display());
+    Ok(())
+}
+
+/// Makes sure that everything in a file is visible to its readers.
+fn check_plain_text(content: &str) -> Result<()> {
+    let unwanted = |c: &char| !(c.is_ascii_graphic() || " \n\t".contains(*c));
+    match content.chars().find(unwanted) {
+        Some(c) => bail!("contains the character {c:?}, only plain ASCII text is allowed"),
+        None => Ok(()),
+    }
+}
+
+fn find_usrsctp(given: Option<&Path>) -> Result<PathBuf> {
+    let has_header = |prefix: &Path| prefix.join("include/usrsctp.h").is_file();
+    let given = given
+        .map(Path::to_path_buf)
+        .or_else(|| env::var_os("USRSCTP_PREFIX").map(PathBuf::from));
+    if let Some(prefix) = given {
+        ensure!(
+            has_header(&prefix),
+            "no include/usrsctp.h in {}",
+            prefix.display()
+        );
+        return Ok(prefix);
+    }
+    ["/usr/local", "/opt/homebrew", "/usr"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|prefix| has_header(prefix))
+        .context("usrsctp not found, pass its location with --usrsctp <prefix>")
+}
+
+/// Checks the directory, because cargo ignores one that does not contain dcsctp.
+fn find_dcsctp(given: &Path) -> Result<PathBuf> {
+    let manifest = given.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .with_context(|| format!("cannot read {}", manifest.display()))?;
+    ensure!(
+        text.lines().any(|line| line.trim() == "name = \"dcsctp\""),
+        "{} does not belong to dcsctp",
+        manifest.display()
+    );
+    let dir = given.canonicalize();
+    dir.with_context(|| format!("cannot find {}", given.display()))
+}
+
+fn rust_call(code: &Path, output: &Path) -> Command {
+    let mut rustc = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+    rustc
+        .args(["--edition", "2024", "-O", "-o"])
+        .arg(output)
+        .arg(code.join("diagtool.rs"));
+    rustc
+}
+
+/// `--locked` makes sure that cargo uses exactly the versions in `Cargo.lock`.
+fn cargo_call(command: &str, code: &Path, target: &Path) -> Command {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
+        .args([command, "--release", "--locked", "--manifest-path"])
+        .arg(code.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(target);
+    cargo
+}
+
+fn c_call(code: &Path, prefix: &Path, output: &Path) -> Command {
+    let flag = |flag: &str, path: PathBuf| {
+        let mut arg = OsString::from(flag);
+        arg.push(path);
+        arg
+    };
+    // Some Linux distributions install 64 bit libraries to `lib64`.
+    let lib64 = prefix.join("lib64");
+    let has_library = |dir: &Path| {
+        let names = ["libusrsctp.so", "libusrsctp.a"];
+        names.iter().any(|name| dir.join(name).exists())
+    };
+    let lib = match has_library(&lib64) {
+        true => lib64,
+        false => prefix.join("lib"),
+    };
+    let mut cc = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    cc.args(["-O2", "-Wall", "-Wextra", "-o"])
+        .arg(output)
+        .args([code.join("testobject.c"), code.join("testobject_base.c")])
+        .arg(flag("-I", prefix.join("include")))
+        .arg(flag("-L", lib.clone()))
+        .arg(flag("-Wl,-rpath,", lib))
+        .args(["-lusrsctp", "-lpthread"]);
+    cc
+}
+
+fn run(label: &str, command: &mut Command, dry_run: bool) -> Result<()> {
+    let mut text = command.get_program().to_string_lossy().into_owned();
+    for arg in command.get_args() {
+        text.push(' ');
+        text.push_str(&arg.to_string_lossy());
+    }
+    println!("{label:<8} {text}");
+    if dry_run {
+        return Ok(());
+    }
+    let status = command
+        .status()
+        .with_context(|| format!("cannot start `{text}`"))?;
+    if !status.success() {
+        bail!("{label} build failed ({status})");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every test for every stack it can run with.
+    fn all_variants() -> Vec<Test> {
+        let names = all_tests().unwrap();
+        let variants = names.iter();
+        variants
+            .flat_map(|name| Test::load_variants(name).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn rejects_a_stack_without_multihoming() {
+        let error = Test::load("multihoming", Some(Stack::Dcsctp))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("dcsctp does not support"));
+    }
+
+    #[test]
+    fn code_on_disk_is_up_to_date() {
+        for name in all_tests().unwrap() {
+            let test = Test::load(&name, None).unwrap();
+            let changed = changed_files(&test.code(), &test.expected_files()).unwrap();
+            assert!(
+                changed.is_empty(),
+                "run `cargo outlier generate --all`: {changed:?}"
+            );
+        }
+    }
+
+    /// The code in git belongs to the bugs, so every test is there once, for the stack in
+    /// its header. This also finds the code of a test that was renamed or removed.
+    #[test]
+    fn testcode_contains_every_test_once() {
+        let names = all_tests().unwrap();
+        let tests = names.iter().map(|name| Test::load(name, None).unwrap());
+        let mut expected: Vec<_> = tests.map(|test| test.code()).collect();
+        expected.sort();
+        let mut found = Vec::new();
+        for stack in fs::read_dir(Path::new(GENERATED).join("testcode")).unwrap() {
+            let tests = fs::read_dir(stack.unwrap().path()).unwrap();
+            found.extend(tests.map(|test| test.unwrap().path()));
+        }
+        found.sort();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn build_creates_the_code_of_a_cross_check() {
+        let root = env::temp_dir().join(format!("sctpoutlier-build-{}", std::process::id()));
+        let file = spec_file("usrsctp_issue760");
+        let test = Test::load_file(&file, Some(Stack::Dcsctp), &root).unwrap();
+        assert!(test.code().starts_with(root.join("crosscheck")));
+        let options = Options {
+            usrsctp: None,
+            dcsctp: None,
+            dry_run: true,
+            deny_warnings: false,
+        };
+        build(&test, &options).unwrap();
+        let changed = changed_files(&test.code(), &test.expected_files()).unwrap();
+        assert!(changed.is_empty(), "{changed:?}");
+        clean(&test).unwrap();
+        assert!(!test.code().exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_plain_text_is_published() {
+        for test in all_variants() {
+            for file in test.expected_files() {
+                check_plain_text(&file.content).unwrap();
+            }
+        }
+        for hidden in ["\u{202e}", "\u{200b}", "\0", "\u{1b}[2K", "\r"] {
+            assert!(check_plain_text(hidden).is_err(), "{hidden:?}");
+        }
+    }
+}

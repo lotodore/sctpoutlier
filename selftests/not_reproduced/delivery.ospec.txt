@@ -1,0 +1,30 @@
+sctpoutlier 1
+test    delivery
+title   Messages are delivered before and after a stream reset
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. After a stream reset, the sequence numbers
+# (SSN) start again with 0. Every correct SCTP stack delivers the new message. The
+# condition is not fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.enable_stream_reset=on
+
+setup   diagtool  sctp.init ext=reconfig streams=1
+connect diagtool
+
+# The second message arrives first.
+hold    diagtool  sctp.data sid=0 as first
+send    diagtool  sctp.data sid=0 as second
+release diagtool  first
+wait    diagtool  sctp.sack cum_tsn>=second.tsn
+
+send    diagtool  sctp.reconfig out_reset sids=0 last_tsn=second.tsn as reset1
+wait    diagtool  sctp.reconfig_resp req=reset1.seq result=performed
+
+send    diagtool  sctp.data sid=0 ssn=0 as fresh
+wait    testobj   sctp.message of=fresh or sctp.ended
+
+check   testobj   no sctp.message of=fresh   # the message after the reset is missing
+
+close   diagtool  sctp.shutdown

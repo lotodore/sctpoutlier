@@ -1,0 +1,2014 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Parser for test specifications (`*.ospec.txt`).
+//!
+//! nom handles the syntax of a single line. `Spec::parse` turns the lines into
+//! typed actions and checks what they mean: known commands and fields, order,
+//! named values. It only accepts what the generator can turn into code.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::mem;
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use nom::branch::alt;
+use nom::bytes::complete::{tag, take_while1};
+use nom::character::complete::{space0, space1};
+use nom::combinator::{all_consuming, map, opt, rest};
+use nom::multi::separated_list1;
+use nom::sequence::{delimited, pair, preceded, separated_pair, terminated};
+use nom::{IResult, Parser};
+
+pub const DSL_VERSION: u32 = 1;
+
+/// Names become identifiers and message texts. The limit keeps lines short.
+const MAX_NAME_LENGTH: usize = 20;
+/// More streams in one reset would not fit into one line of the generated code.
+const MAX_RESET_STREAMS: usize = 4;
+/// The same applies to messages that are dropped.
+const MAX_DROPPED_MESSAGES: usize = 2;
+const MISSING_ROLE: &str = "`setup testobj role=server` is missing";
+const SEND_AFTER_ABANDONMENT: &str = "`wait testobj sctp.send_failed` needs a `send testobj sctp.message` without `count` and `max_rtx` directly below it";
+/// Names that already have a meaning in the generated Rust code.
+const RESERVED_NAMES: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "status", "struct", "super", "test", "trait", "true", "try",
+    "type", "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// SCTP implementation a testobject can be based on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stack {
+    Usrsctp,
+    Dcsctp,
+}
+
+impl Stack {
+    pub const ALL: [Self; 2] = [Self::Usrsctp, Self::Dcsctp];
+}
+
+impl fmt::Display for Stack {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.pad(match self {
+            Self::Usrsctp => "usrsctp",
+            Self::Dcsctp => "dcsctp",
+        })
+    }
+}
+
+impl FromStr for Stack {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let stack = Self::ALL.into_iter().find(|s| s.to_string() == text);
+        stack.ok_or_else(|| format!("unknown stack `{text}`, expected `usrsctp` or `dcsctp`"))
+    }
+}
+
+/// The local addresses of a test. Both sides use the same ones, path n connects the
+/// n-th addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Addresses {
+    #[default]
+    Ipv4,
+    TwoIpv4,
+    Ipv6,
+    Ipv4AndIpv6,
+}
+
+impl Addresses {
+    pub fn list(self) -> &'static [&'static str] {
+        match self {
+            Self::Ipv4 => &["127.0.0.1"],
+            Self::TwoIpv4 => &["127.0.0.1", "127.0.0.2"],
+            Self::Ipv6 => &["::1"],
+            Self::Ipv4AndIpv6 => &["127.0.0.1", "::1"],
+        }
+    }
+
+    fn parse(key: &str, value: &str) -> Result<Self> {
+        match value {
+            "2" => Ok(Self::TwoIpv4),
+            "ipv6" => Ok(Self::Ipv6),
+            "ipv4,ipv6" => Ok(Self::Ipv4AndIpv6),
+            _ => bail!(
+                "`{key}` can only be `2` (127.0.0.1 and 127.0.0.2), `ipv4,ipv6` (127.0.0.1 and ::1) or `ipv6` (::1)"
+            ),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Spec {
+    pub name: String,
+    pub title: String,
+    pub link: Option<String>,
+    /// The stack of the default testobject, the one the test was made for. The test
+    /// can also be run with a different one.
+    pub stack: Stack,
+    pub addresses: Addresses,
+    /// What the test shows, for the head of the files.
+    pub description: Paragraphs,
+    pub steps: Vec<Step>,
+}
+
+/// Text of a comment, one string per paragraph and without line breaks.
+pub type Paragraphs = Vec<String>;
+
+/// Statements that belong together, because no empty line or comment separates
+/// them.
+#[derive(Debug, Default)]
+pub struct Step {
+    /// The comment directly above the statements.
+    pub explanation: Paragraphs,
+    pub statements: Vec<Statement>,
+}
+
+#[derive(Debug)]
+pub struct Statement {
+    /// The line without its comment, to be quoted in the generated code.
+    pub source: String,
+    /// The comment at the end of the line.
+    pub comment: Option<String>,
+    /// Whether packets are logged during this statement.
+    pub log: bool,
+    pub action: Action,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    // setup testobj
+    /// The testobject waits for the association, the diagtool establishes it.
+    BeServer,
+    EnableStreamReset,
+    /// One value for the initial, the smallest and the largest timeout.
+    SetRto(Duration),
+    /// How long the testobject sends nothing before it checks the path.
+    SetHeartbeat(Time),
+    DisableNagle,
+    SetSendBuffer(Size),
+    SetAddresses(Addresses),
+    // setup diagtool
+    SetInit {
+        streams: u16,
+        extensions: Vec<Extension>,
+        addresses: Addresses,
+    },
+    // diagtool
+    Connect,
+    SendData {
+        name: String,
+        sid: u16,
+        ssn: u16,
+        hold: bool,
+        /// Paths are counted from 1.
+        path: usize,
+    },
+    Release {
+        name: String,
+        path: usize,
+    },
+    ResetStreams {
+        name: String,
+        sids: Vec<u16>,
+        last: String,
+    },
+    SetSack(Sack),
+    /// Treat the first transmission of these messages of the testobject as lost.
+    Drop(Vec<String>),
+    /// Treat everything that arrives on this path as lost.
+    StopPath(usize),
+    ResumePath(usize),
+    ShutDown,
+    WaitAbort,
+    /// Wait until the named message has been acknowledged.
+    WaitSack(String),
+    WaitResetResult {
+        reset: String,
+        expected: Option<ResetResult>,
+    },
+    /// Wait for a message of the testobject, or for its retransmissions.
+    WaitMessage {
+        name: String,
+        retransmissions: Option<u32>,
+        /// `None` if it may arrive on any path.
+        path: Option<usize>,
+    },
+    // testobj
+    Send {
+        name: String,
+        sid: u16,
+        count: Option<u32>,
+        each_acknowledged: bool,
+        /// How often a message is retransmitted before it is abandoned.
+        max_rtx: Option<u16>,
+    },
+    Flood {
+        name: String,
+        sid: u16,
+        until: String,
+    },
+    WaitAcknowledged,
+    /// Wait until the stack reports that it has abandoned a message.
+    WaitAbandoned,
+    WaitDelivery {
+        name: String,
+        or_end: bool,
+    },
+    // both
+    Sync(String),
+    // Conditions that have to be true for the bug to count as reproduced.
+    CheckResetResult {
+        reset: String,
+        expected: ResetResult,
+    },
+    CheckNotDelivered(String),
+    /// The message is not sent before the next HEARTBEAT on every path, or before the
+    /// second one on the given path.
+    CheckNotSent {
+        name: String,
+        path: Option<usize>,
+    },
+    /// The message is not retransmitted before these HEARTBEATs.
+    CheckNotRetransmitted {
+        name: String,
+        path: Option<usize>,
+    },
+    CheckUnacknowledged,
+    /// The FORWARD-TSN that skips the message does not contain its SSN.
+    CheckSkippedSsn(String),
+    /// The testobject crashes before the message arrives.
+    CheckCrash(String),
+}
+
+/// An extension of SCTP the diagtool announces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extension {
+    Reconfig,
+    ForwardTsn,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sack {
+    Never,
+    Immediately,
+    After(Time),
+    AfterRetransmission,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResetResult {
+    Performed,
+    InProgress,
+}
+
+/// A duration, fixed or derived from the retransmission timeout (RTO).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Time {
+    Fixed(Duration),
+    RtoMultipliedBy(u32),
+    RtoDividedBy(u32),
+}
+
+/// A number of bytes, in the unit of the specification.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Size {
+    pub number: u32,
+    /// How often to multiply by 1024: 0 for bytes, 1 for `K`, 2 for `M`.
+    pub kilo: usize,
+}
+
+impl Action {
+    pub fn is_setup(&self) -> bool {
+        matches!(
+            self,
+            Self::BeServer
+                | Self::EnableStreamReset
+                | Self::SetRto(_)
+                | Self::SetHeartbeat(_)
+                | Self::DisableNagle
+                | Self::SetSendBuffer(_)
+                | Self::SetAddresses(_)
+                | Self::SetInit { .. }
+        )
+    }
+
+    pub fn is_check(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckResetResult { .. }
+                | Self::CheckNotDelivered(_)
+                | Self::CheckNotSent { .. }
+                | Self::CheckNotRetransmitted { .. }
+                | Self::CheckUnacknowledged
+                | Self::CheckSkippedSsn(_)
+                | Self::CheckCrash(_)
+        )
+    }
+
+    /// Whether the testobject has to do something for this statement.
+    pub fn concerns_testobject(&self) -> bool {
+        match self {
+            Self::SetInit { .. } => false,
+            Self::Send { .. }
+            | Self::Flood { .. }
+            | Self::WaitAcknowledged
+            | Self::WaitAbandoned
+            | Self::WaitDelivery { .. }
+            | Self::Sync(_)
+            | Self::CheckUnacknowledged => true,
+            other => other.is_setup(),
+        }
+    }
+
+    /// Whether this can only be read in the code of the testobject.
+    pub fn is_testobject_setup(&self) -> bool {
+        self.is_setup() && self.concerns_testobject()
+    }
+}
+
+/// One element of a line: a plain word or a comparison such as `sid=1`. The
+/// operator may be surrounded by spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item<'a> {
+    Word(&'a str),
+    Field {
+        key: &'a str,
+        op: &'a str,
+        value: &'a str,
+    },
+}
+
+fn word(input: &str) -> IResult<&str, &str> {
+    take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.').parse(input)
+}
+
+fn item(input: &str) -> IResult<&str, Item<'_>> {
+    // Longer operators first, otherwise `<=` would be read as `<`.
+    let op = alt((
+        tag("!="),
+        tag("<="),
+        tag(">="),
+        tag("="),
+        tag("<"),
+        tag(">"),
+    ));
+    let value = take_while1(|c: char| !c.is_whitespace() && !"#=<>!".contains(c));
+    map(
+        pair(word, opt(pair(delimited(space0, op, space0), value))),
+        |(key, tail)| match tail {
+            Some((op, value)) => Item::Field { key, op, value },
+            None => Item::Word(key),
+        },
+    )
+    .parse(input)
+}
+
+/// Parses one line into its items and its comment. Both may be missing.
+fn line(input: &str) -> IResult<&str, (Vec<Item<'_>>, Option<&str>)> {
+    all_consuming(pair(
+        terminated(
+            preceded(
+                space0,
+                map(
+                    opt(separated_list1(space1, item)),
+                    Option::unwrap_or_default,
+                ),
+            ),
+            space0,
+        ),
+        opt(preceded(tag("#"), rest)),
+    ))
+    .parse(input)
+}
+
+/// Parses a line of the header: a keyword and the rest of the line as text.
+fn header<'a>(keyword: &str, input: &'a str) -> Option<&'a str> {
+    let mut header = separated_pair(tag::<_, _, nom::error::Error<&str>>(keyword), space1, rest);
+    let (_, (_, text)) = header.parse(input).ok()?;
+    Some(text.trim())
+}
+
+impl Spec {
+    pub fn parse(text: &str) -> Result<Self> {
+        check_characters(text)?;
+        let mut lines = text.lines().enumerate().peekable();
+        let mut next_header = |keyword: &str| {
+            let (_, line) = lines.next_if(|(_, line)| header(keyword, line).is_some())?;
+            header(keyword, line)
+        };
+
+        let version = next_header("sctpoutlier")
+            .with_context(|| format!("line 1: expected `sctpoutlier {DSL_VERSION}`"))?;
+        ensure!(
+            version.parse() == Ok(DSL_VERSION),
+            "DSL version {version} is not supported, expected {DSL_VERSION}"
+        );
+        let name = next_header("test").context("line 2: expected `test <name>`")?;
+        ensure!(
+            word(name).is_ok_and(|(rest, _)| rest.is_empty()) && !name.contains('.'),
+            "`{name}` is not a valid name"
+        );
+        let title = next_header("title").context("line 3: expected `title <text>`")?;
+        ensure!(!title.is_empty(), "the title is empty");
+        let link = next_header("link");
+        let stack = next_header("testobj")
+            .context("the header must end with `testobj usrsctp` or `testobj dcsctp`")?;
+        let stack = Stack::from_str(stack).map_err(anyhow::Error::msg)?;
+
+        let mut description = Paragraphs::new();
+        let mut steps = Vec::new();
+        let mut step = Step::default();
+        let mut comment = Vec::new();
+        let mut state = State::default();
+        for (index, raw) in lines {
+            let number = index + 1;
+            let Ok((_, (items, trailing))) = line(raw) else {
+                bail!("line {number}: syntax error in `{}`", raw.trim());
+            };
+            if items.is_empty() {
+                // An empty line or a comment ends the step.
+                if !step.statements.is_empty() {
+                    steps.push(mem::take(&mut step));
+                }
+                match trailing {
+                    Some(text) => comment.push(text.trim()),
+                    None if description.is_empty() && steps.is_empty() => {
+                        description = paragraphs(&mem::take(&mut comment));
+                    }
+                    // Not directly above a statement, only meant for readers of
+                    // the specification.
+                    None => comment.clear(),
+                }
+                continue;
+            }
+            if step.statements.is_empty() {
+                step.explanation = paragraphs(&mem::take(&mut comment));
+            }
+            let source = match trailing {
+                Some(text) => &raw[..raw.len() - text.len() - 1],
+                None => raw,
+            };
+            let (action, log) = state
+                .statement(&items)
+                .with_context(|| format!("line {number}"))?;
+            let comment = trailing.map(|text| text.trim().to_owned());
+            ensure!(
+                !action.is_check() || comment.as_ref().is_some_and(|text| !text.is_empty()),
+                "line {number}: `check` needs a comment that says what the condition means"
+            );
+            step.statements.push(Statement {
+                source: source.trim().to_owned(),
+                comment,
+                log,
+                action,
+            });
+        }
+        if !step.statements.is_empty() {
+            steps.push(step);
+        }
+        state.finish()?;
+
+        let spec = Self {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            link: link.map(str::to_owned),
+            stack,
+            addresses: state.addresses,
+            description,
+            steps,
+        };
+        ensure!(
+            spec.supports(stack),
+            "{stack} does not support `sctp.addrs`"
+        );
+        Ok(spec)
+    }
+
+    pub fn statements(&self) -> impl Iterator<Item = &Statement> {
+        self.steps.iter().flat_map(|step| &step.statements)
+    }
+
+    /// Whether the test can run with this stack. dcsctp leaves the network to the
+    /// application and does not know any addresses.
+    pub fn supports(&self, stack: Stack) -> bool {
+        stack == Stack::Usrsctp || self.addresses == Addresses::default()
+    }
+}
+
+/// The text is copied into comments of the generated code. It must neither end
+/// them nor contain anything invisible.
+fn check_characters(text: &str) -> Result<()> {
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        ensure!(
+            !line.contains("*/") && !line.contains("/*"),
+            "line {number}: `/*` and `*/` are not allowed"
+        );
+        ensure!(
+            line.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+            "line {number}: only printable ASCII characters and spaces are allowed"
+        );
+    }
+    Ok(())
+}
+
+/// Joins the lines of a comment. Empty lines separate paragraphs.
+fn paragraphs(lines: &[&str]) -> Paragraphs {
+    lines
+        .split(|line| line.is_empty())
+        .filter(|lines| !lines.is_empty())
+        .map(|lines| lines.join(" "))
+        .collect()
+}
+
+/// The items of one statement. Every item has to be taken, so that nothing
+/// remains unnoticed.
+struct Args<'a> {
+    command: &'a str,
+    items: Vec<Item<'a>>,
+}
+
+impl<'a> Args<'a> {
+    /// The first item says what the verb is about, such as `sctp.data`.
+    fn new(items: &[Item<'a>]) -> Result<Self> {
+        let [Item::Word(command), items @ ..] = items else {
+            bail!("the statement is incomplete, a word such as `sctp.data` is missing");
+        };
+        Ok(Self::of_verb(command, items))
+    }
+
+    /// For verbs that stand alone, such as `sync`.
+    fn of_verb(command: &'a str, items: &[Item<'a>]) -> Self {
+        let items = items.to_vec();
+        Self { command, items }
+    }
+
+    /// Takes a plain word if it is there.
+    fn word(&mut self, word: &str) -> bool {
+        let position = self.items.iter().position(|i| *i == Item::Word(word));
+        position.map(|p| self.items.remove(p)).is_some()
+    }
+
+    /// Takes a word and the one after it, such as `as old`.
+    fn word_pair(&mut self, first: &str) -> Option<&'a str> {
+        let position = self.items.iter().position(|i| *i == Item::Word(first))?;
+        let Some(Item::Word(second)) = self.items.get(position + 1).copied() else {
+            return None;
+        };
+        self.items.drain(position..position + 2);
+        Some(second)
+    }
+
+    /// Takes the value of a comparison if it is there.
+    fn optional_with(&mut self, wanted_key: &str, wanted_op: &str) -> Result<Option<&'a str>> {
+        let position = self
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Field { key, .. } if *key == wanted_key));
+        match position.map(|p| self.items.remove(p)) {
+            Some(Item::Field { op, value, .. }) => {
+                ensure!(op == wanted_op, "`{wanted_key}` needs `{wanted_op}`");
+                Ok(Some(value))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn optional(&mut self, key: &str) -> Result<Option<&'a str>> {
+        self.optional_with(key, "=")
+    }
+
+    fn required_with(&mut self, key: &str, op: &str) -> Result<&'a str> {
+        let value = self.optional_with(key, op)?;
+        value.with_context(|| format!("`{}` needs `{key}{op}…`", self.command))
+    }
+
+    fn required(&mut self, key: &str) -> Result<&'a str> {
+        self.required_with(key, "=")
+    }
+
+    /// Fails if there is something the command does not know.
+    fn finish(self) -> Result<()> {
+        match self.items.first() {
+            None => Ok(()),
+            Some(Item::Word(word)) => bail!("`{}` does not know `{word}`", self.command),
+            Some(Item::Field { key, .. }) => bail!("`{}` has no field `{key}`", self.command),
+        }
+    }
+}
+
+/// What a name stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Named {
+    /// Message of the diagtool.
+    Data { sent: bool },
+    Reset {
+        /// Whether the answer is available for a `check`.
+        result: bool,
+    },
+    /// Message of the testobject.
+    Message {
+        /// Whether the diagtool knows the TSN, because it has waited for it.
+        received: bool,
+    },
+}
+
+/// What has been specified so far.
+#[derive(Default)]
+struct State {
+    names: HashMap<String, Named>,
+    syncs: HashSet<String>,
+    /// Sync point that ends the last flood, but has not been reached yet.
+    open_sync: Option<String>,
+    /// Options of the testobject that are already set.
+    options: HashSet<String>,
+    /// Number of streams, `None` before `setup diagtool sctp.init`.
+    streams: Option<u16>,
+    /// Extensions the diagtool announces.
+    extensions: Vec<Extension>,
+    /// Addresses of the diagtool.
+    addresses: Addresses,
+    /// Addresses of the testobject. They have to be the same.
+    testobject_addresses: Addresses,
+    stopped_path: Option<usize>,
+    /// Whether SACKs have been stopped or delayed.
+    sack_changed: bool,
+    /// Messages of the testobject that are dropped. They are sent later.
+    dropped: Vec<String>,
+    /// Names of the messages with `max_rtx`, and how many of them are sent.
+    unreliable: Vec<(String, u32)>,
+    /// Name of the message whose SSN in the FORWARD-TSN is checked.
+    skipped: Option<String>,
+    /// Whether the testobject waits for an abandoned message. usrsctp hands all
+    /// messages and events to a callback then, so that nothing else can wait.
+    waits_for_abandonment: bool,
+    /// Whether the statement before this one was this wait.
+    after_abandonment: bool,
+    /// Whether the testobject waits for anything else.
+    receives: bool,
+    connected: bool,
+    /// Next SSN of every stream used so far.
+    next_ssn: HashMap<u16, u16>,
+    /// Messages of the diagtool that would have been reported by now if the
+    /// application had received them.
+    awaited: HashSet<String>,
+    /// All messages of the diagtool, in the order in which they are sent.
+    sent: Vec<String>,
+    /// The testobject only reports messages from now on.
+    only_receives: bool,
+    /// Whether the statement before this one was a sync point.
+    after_sync: bool,
+    /// Whether the diagtool has changed since the last sync point how it treats
+    /// what it receives.
+    changed_since_sync: bool,
+    /// The testobject has ended, because it has answered the last question or
+    /// because it may have crashed.
+    ended: bool,
+}
+
+impl State {
+    /// Turns a line into an action. Also returns whether it is logged.
+    ///
+    /// Every line starts with a verb. The second word says who acts, unless the
+    /// verb concerns both sides.
+    fn statement(&mut self, items: &[Item]) -> Result<(Action, bool)> {
+        ensure!(
+            !self.ended,
+            "`check testobj sctp.status` and `check testobj crash` must be the last statement of the test"
+        );
+        let mut log = true;
+        let had_waited = self.waits_for_abandonment;
+        let action = match items {
+            [Item::Word("sync"), rest @ ..] => {
+                self.need_association()?;
+                self.sync(rest, &mut log)?
+            }
+            [
+                Item::Word(verb),
+                Item::Word(actor @ ("testobj" | "diagtool")),
+                rest @ ..,
+            ] => {
+                match *verb {
+                    "setup" => ensure!(!self.connected, "`setup` must be above `connect`"),
+                    "connect" => {}
+                    _ => self.need_association()?,
+                }
+                match (*verb, *actor) {
+                    ("setup", "testobj") => self.setup_testobject(rest)?,
+                    ("setup", _) => self.setup_diagtool(rest)?,
+                    ("check", "testobj") => self.check_testobject(rest)?,
+                    ("check", _) => self.check_diagtool(rest)?,
+                    (verb, "testobj") => self.testobject(verb, rest)?,
+                    (verb, _) => self.diagtool(verb, rest, &mut log)?,
+                }
+            }
+            [Item::Word(_), Item::Word(actor), ..] if is_future_actor(actor) => {
+                bail!(
+                    "`{actor}` is reserved, there can only be one `testobj` and one `diagtool` yet"
+                )
+            }
+            [Item::Word(verb), ..] => {
+                bail!("expected `diagtool` or `testobj` after the verb, `{verb} diagtool …`")
+            }
+            _ => bail!("a statement starts with a verb, such as `send`"),
+        };
+        if let Some(sync) = &self.open_sync
+            && action.concerns_testobject()
+        {
+            ensure!(
+                matches!(action, Action::Flood { .. }),
+                "the testobject is busy until `sync {sync}`"
+            );
+        }
+        // With two addresses, `connect diagtool` still waits for the second path when
+        // the testobject can already send.
+        if self.paths() > 1 {
+            ensure!(
+                !self.changed_since_sync
+                    || !matches!(action, Action::Send { .. } | Action::Flood { .. }),
+                "with two addresses, a `sync` is needed between `stop`, `delay` or `drop` and this line, otherwise the message could arrive too early"
+            );
+        }
+        match action {
+            Action::Sync(_) => self.changed_since_sync = false,
+            Action::StopPath(_) | Action::Drop(_) => self.changed_since_sync = true,
+            Action::SetSack(ref sack) if *sack != Sack::Immediately => {
+                self.changed_since_sync = true;
+            }
+            _ => {}
+        }
+        self.after_sync = matches!(action, Action::Sync(_));
+        if mem::take(&mut self.after_abandonment) {
+            let sends_once = matches!(
+                action,
+                Action::Send {
+                    count: None,
+                    max_rtx: None,
+                    ..
+                }
+            );
+            ensure!(sends_once, SEND_AFTER_ABANDONMENT);
+        } else if had_waited {
+            ensure!(
+                !action.concerns_testobject(),
+                "the testobject can only send one message after `wait testobj sctp.send_failed`"
+            );
+        }
+        self.after_abandonment = action == Action::WaitAbandoned;
+        Ok((action, log))
+    }
+
+    /// Checks what can only be known at the end.
+    fn finish(&self) -> Result<()> {
+        ensure!(self.connected, "`connect diagtool` is missing");
+        if let Some(sync) = &self.open_sync {
+            bail!("`until={sync}` needs a `sync {sync}` further down");
+        }
+        for (name, named) in &self.names {
+            ensure!(
+                *named != Named::Data { sent: false },
+                "`{name}` is held back, but `release diagtool {name}` is missing"
+            );
+        }
+        for name in &self.dropped {
+            self.message(name)?;
+        }
+        ensure!(!self.after_abandonment, SEND_AFTER_ABANDONMENT);
+        // One FORWARD-TSN can skip several messages, but only contains the last SSN.
+        if let Some(name) = &self.skipped {
+            ensure!(
+                self.unreliable == [(name.clone(), 1)],
+                "`check diagtool sctp.forward_tsn of={name}` needs exactly one message with `max_rtx`, `{name}`"
+            );
+        }
+        Ok(())
+    }
+
+    /// Number of paths. Every path has one address on both sides.
+    fn paths(&self) -> usize {
+        self.addresses.list().len()
+    }
+
+    fn need_association(&self) -> Result<()> {
+        ensure!(self.connected, "`connect diagtool` must come first");
+        Ok(())
+    }
+
+    fn setup_testobject(&mut self, items: &[Item]) -> Result<Action> {
+        let [Item::Field { key, op, value }] = items else {
+            bail!("expected `setup testobj <setting>=<value>`");
+        };
+        ensure!(*op == "=", "`{key}` needs `=`");
+        ensure!(
+            *key == "role" || self.options.contains("role"),
+            "`setup testobj role=server` must be first"
+        );
+        let action = match *key {
+            "role" => {
+                ensure!(*value == "server", "`role` can only be `server`");
+                Action::BeServer
+            }
+            "sctp.rto" => Action::SetRto(duration(key, value)?),
+            "sctp.heartbeat" => Action::SetHeartbeat(self.time(key, value)?),
+            "sctp.sndbuf" => Action::SetSendBuffer(size(key, value)?),
+            "sctp.addrs" => {
+                self.testobject_addresses = Addresses::parse(key, value)?;
+                Action::SetAddresses(self.testobject_addresses)
+            }
+            "sctp.enable_stream_reset" | "sctp.nodelay" => {
+                ensure!(*value == "on", "`{key}` can only be `on`");
+                match *key {
+                    "sctp.nodelay" => Action::DisableNagle,
+                    _ => Action::EnableStreamReset,
+                }
+            }
+            _ => bail!("unknown setting `{key}`"),
+        };
+        ensure!(
+            self.options.insert(key.to_string()),
+            "`{key}` is already set"
+        );
+        Ok(action)
+    }
+
+    fn setup_diagtool(&mut self, items: &[Item]) -> Result<Action> {
+        let mut args = Args::new(items)?;
+        ensure!(
+            args.command == "sctp.init",
+            "unknown setting `{}`",
+            args.command
+        );
+        ensure!(self.streams.is_none(), "`sctp.init` is already set");
+        let streams = number("streams", args.required("streams")?)?;
+        ensure!(streams > 0, "`streams` must be at least 1");
+        let mut extensions = Vec::new();
+        for name in args.optional("ext")?.into_iter().flat_map(|e| e.split(',')) {
+            let extension = match name {
+                "reconfig" => Extension::Reconfig,
+                "forward_tsn" => Extension::ForwardTsn,
+                other => bail!("unknown extension `{other}`"),
+            };
+            ensure!(
+                !extensions.contains(&extension),
+                "extension `{name}` occurs twice"
+            );
+            extensions.push(extension);
+        }
+        if let Some(value) = args.optional("addrs")? {
+            self.addresses = Addresses::parse("addrs", value)?;
+        }
+        args.finish()?;
+        self.streams = Some(streams);
+        self.extensions.clone_from(&extensions);
+        Ok(Action::SetInit {
+            streams,
+            extensions,
+            addresses: self.addresses,
+        })
+    }
+
+    fn sync(&mut self, items: &[Item], log: &mut bool) -> Result<Action> {
+        let [Item::Word(name), rest @ ..] = items else {
+            bail!("expected `sync <name>`");
+        };
+        check_name(name)?;
+        let mut args = Args::of_verb("sync", rest);
+        *log = log_field(&mut args)?;
+        args.finish()?;
+        ensure!(
+            !self.only_receives,
+            "the testobject only reports messages after `wait testobj sctp.message`"
+        );
+        ensure!(
+            self.syncs.insert((*name).to_owned()),
+            "sync point `{name}` already exists"
+        );
+        self.open_sync.take_if(|sync| sync == name);
+        Ok(Action::Sync((*name).to_owned()))
+    }
+
+    /// Everything the diagtool does except `setup` and `check`.
+    fn diagtool(&mut self, verb: &str, items: &[Item], log: &mut bool) -> Result<Action> {
+        let mut args = match verb {
+            "connect" | "release" => Args::of_verb(verb, items),
+            // stop diagtool path=1
+            "stop" | "resume" if matches!(items, [Item::Field { key: "path", .. }, ..]) => {
+                Args::of_verb("path", items)
+            }
+            "send" | "hold" | "stop" | "resume" | "delay" | "drop" | "close" | "wait" => {
+                Args::new(items)?
+            }
+            _ => bail!("the diagtool does not know the verb `{verb}`"),
+        };
+        *log = log_field(&mut args)?;
+        let action = match (verb, args.command) {
+            ("connect", _) => {
+                ensure!(!self.connected, "the association already exists");
+                ensure!(self.options.contains("role"), MISSING_ROLE);
+                ensure!(
+                    self.streams.is_some(),
+                    "`setup diagtool sctp.init` is missing"
+                );
+                ensure!(
+                    self.addresses == self.testobject_addresses,
+                    "`setup testobj sctp.addrs` and `addrs` at `setup diagtool sctp.init` need the same value"
+                );
+                self.connected = true;
+                Action::Connect
+            }
+            ("send" | "hold", "sctp.data") => {
+                let name = self.new_name(&mut args)?;
+                let sid = self.stream(args.required("sid")?)?;
+                let next_ssn = self.next_ssn.entry(sid).or_default();
+                let ssn = match args.optional("ssn")? {
+                    Some(ssn) => number("ssn", ssn)?,
+                    None => *next_ssn,
+                };
+                *next_ssn = ssn.wrapping_add(1);
+                let hold = verb == "hold";
+                // A held message gets its path when it is released.
+                let path = if hold {
+                    1
+                } else {
+                    self.path_to_send(&mut args)?
+                };
+                self.define(&name, Named::Data { sent: !hold });
+                if !hold {
+                    self.sent.push(name.clone());
+                }
+                Action::SendData {
+                    name,
+                    sid,
+                    ssn,
+                    hold,
+                    path,
+                }
+            }
+            ("release", _) => {
+                let path = self.path_to_send(&mut args)?;
+                let [Item::Word(name)] = args.items[..] else {
+                    bail!("`release` expects the name of a held message");
+                };
+                args.items.clear();
+                ensure!(
+                    self.names.get(name) == Some(&Named::Data { sent: false }),
+                    "`{name}` is not the name of a held message"
+                );
+                self.names
+                    .insert(name.to_owned(), Named::Data { sent: true });
+                self.sent.push(name.to_owned());
+                let name = name.to_owned();
+                Action::Release { name, path }
+            }
+            ("send", "sctp.reconfig") => {
+                ensure!(args.word("out_reset"), "`sctp.reconfig` needs `out_reset`");
+                self.need_path(1)?;
+                let name = self.new_name(&mut args)?;
+                let mut sids = Vec::new();
+                for sid in args.required("sids")?.split(',') {
+                    sids.push(self.stream(sid)?);
+                }
+                ensure!(
+                    sids.len() <= MAX_RESET_STREAMS,
+                    "`sids` can contain at most {MAX_RESET_STREAMS} streams"
+                );
+                let last = self.data_reference(args.required("last_tsn")?)?;
+                for sid in &sids {
+                    self.next_ssn.insert(*sid, 0);
+                }
+                self.define(&name, Named::Reset { result: false });
+                Action::ResetStreams { name, sids, last }
+            }
+            ("stop" | "delay", "sctp.sack") => {
+                ensure!(
+                    self.dropped.is_empty(),
+                    "`{verb} diagtool sctp.sack` cannot be combined with `drop`"
+                );
+                self.sack_changed = true;
+                Action::SetSack(if verb == "stop" {
+                    Sack::Never
+                } else {
+                    match (args.optional("by")?, args.optional("until")?) {
+                        (Some(time), None) => Sack::After(self.time("by", time)?),
+                        (None, Some("rtx")) => Sack::AfterRetransmission,
+                        _ => bail!("`delay diagtool sctp.sack` needs `by=<time>` or `until=rtx`"),
+                    }
+                })
+            }
+            ("resume", "sctp.sack") => {
+                ensure!(
+                    self.sack_changed,
+                    "`resume diagtool sctp.sack` needs `stop` or `delay` above it"
+                );
+                Action::SetSack(Sack::Immediately)
+            }
+            ("drop", "sctp.data") => Action::Drop(self.dropped_messages(args.required("of")?)?),
+            ("stop", "path") => {
+                let path = self.path(args.required("path")?)?;
+                ensure!(self.stopped_path.is_none(), "one path has to work");
+                self.stopped_path = Some(path);
+                Action::StopPath(path)
+            }
+            ("resume", "path") => {
+                let path = self.path(args.required("path")?)?;
+                ensure!(
+                    self.stopped_path.take() == Some(path),
+                    "`resume diagtool path={path}` needs `stop diagtool path={path}` above it"
+                );
+                Action::ResumePath(path)
+            }
+            ("close", "sctp.shutdown") => {
+                self.need_path(1)?;
+                Action::ShutDown
+            }
+            ("wait", _) => self.diagtool_wait(&mut args)?,
+            (verb, other) => bail!("the diagtool cannot `{verb}` `{other}`"),
+        };
+        args.finish()?;
+        Ok(action)
+    }
+
+    fn diagtool_wait(&mut self, args: &mut Args) -> Result<Action> {
+        Ok(match args.command {
+            "sctp.abort" => Action::WaitAbort,
+            "sctp.sack" => {
+                Action::WaitSack(self.data_reference(args.required_with("cum_tsn", ">=")?)?)
+            }
+            "sctp.reconfig_resp" => {
+                let reset = self.reset_reference(args.required("req")?)?;
+                let expected = args.optional("result")?.map(reset_result).transpose()?;
+                if expected.is_none() {
+                    let known = Named::Reset { result: true };
+                    self.names.insert(reset.clone(), known);
+                }
+                Action::WaitResetResult { reset, expected }
+            }
+            "sctp.data" => {
+                let name = self.message(args.required("of")?)?;
+                let retransmissions = match args.optional_with("rtx", ">=")? {
+                    Some(times) => Some(number("rtx", times)?),
+                    None => None,
+                };
+                ensure!(retransmissions != Some(0), "`rtx` must be at least 1");
+                let path = args.optional("path")?;
+                let path = path.map(|path| self.path(path)).transpose()?;
+                if let Some(path) = path {
+                    ensure!(
+                        retransmissions.is_none(),
+                        "`rtx` and `path` cannot be combined"
+                    );
+                    self.need_path(path)?;
+                }
+                self.names
+                    .insert(name.clone(), Named::Message { received: true });
+                Action::WaitMessage {
+                    name,
+                    retransmissions,
+                    path,
+                }
+            }
+            other => bail!("cannot wait for `{other}`"),
+        })
+    }
+
+    /// Everything the testobject does except `setup` and `check`.
+    fn testobject(&mut self, verb: &str, items: &[Item]) -> Result<Action> {
+        let mut args = match verb {
+            "send" | "flood" | "wait" => Args::new(items)?,
+            _ => bail!("the testobject does not know the verb `{verb}`"),
+        };
+        let action = match (verb, args.command) {
+            ("send", "sctp.message") => {
+                self.testobject_is_free()?;
+                let name = self.new_name(&mut args)?;
+                let sid = self.stream(args.required("sid")?)?;
+                let max_rtx = match args.optional("max_rtx")? {
+                    Some(times) => Some(number("max_rtx", times)?),
+                    None => None,
+                };
+                if max_rtx.is_some() {
+                    // Without this extension, no message can be abandoned.
+                    ensure!(
+                        self.extensions.contains(&Extension::ForwardTsn),
+                        "`max_rtx` needs `ext=forward_tsn` at `setup diagtool sctp.init`"
+                    );
+                }
+                let count = match args.optional("count")? {
+                    Some(count) => Some(number("count", count)?),
+                    None => None,
+                };
+                let each_acknowledged = match args.optional("each")? {
+                    None => false,
+                    Some("sctp.dry") => true,
+                    Some(_) => bail!("`each` can only be `sctp.dry`"),
+                };
+                ensure!(
+                    count.is_some() || !each_acknowledged,
+                    "`each` needs `count`"
+                );
+                self.receives |= each_acknowledged;
+                if max_rtx.is_some() {
+                    self.unreliable.push((name.clone(), count.unwrap_or(1)));
+                }
+                self.define(&name, Named::Message { received: false });
+                Action::Send {
+                    name,
+                    sid,
+                    count,
+                    each_acknowledged,
+                    max_rtx,
+                }
+            }
+            ("flood", "sctp.message") => {
+                self.testobject_is_free()?;
+                let name = self.new_name(&mut args)?;
+                let sid = self.stream(args.required("sid")?)?;
+                let until = args.required("until")?.to_owned();
+                if let Some(sync) = &self.open_sync {
+                    bail!("the testobject is busy until `sync {sync}`");
+                }
+                ensure!(
+                    !self.syncs.contains(&until),
+                    "sync point `{until}` has already passed"
+                );
+                self.open_sync = Some(until.clone());
+                self.define(&name, Named::Message { received: false });
+                Action::Flood { name, sid, until }
+            }
+            ("wait", "sctp.dry") => {
+                self.testobject_is_free()?;
+                self.receives = true;
+                Action::WaitAcknowledged
+            }
+            ("wait", "sctp.send_failed") => {
+                self.testobject_is_free()?;
+                ensure!(
+                    !self.unreliable.is_empty(),
+                    "`wait testobj sctp.send_failed` needs a message with `max_rtx` above it"
+                );
+                ensure!(
+                    !self.receives,
+                    "`wait testobj sctp.send_failed` cannot be combined with another `wait testobj` or `each=sctp.dry`"
+                );
+                self.waits_for_abandonment = true;
+                Action::WaitAbandoned
+            }
+            ("wait", "sctp.message") => {
+                let name = self.sent_data(args.required("of")?)?;
+                let or_end = match args.word_pair("or") {
+                    None => false,
+                    Some("sctp.ended") => true,
+                    Some(other) => bail!("cannot wait for `{other}`"),
+                };
+                if or_end {
+                    self.awaited.insert(name.clone());
+                }
+                // Messages sent earlier would have been reported earlier.
+                let earlier = self.sent.iter().take_while(|sent| **sent != name);
+                self.awaited.extend(earlier.cloned());
+                self.only_receives = true;
+                self.receives = true;
+                Action::WaitDelivery { name, or_end }
+            }
+            (verb, other) => bail!("the testobject cannot `{verb}` `{other}`"),
+        };
+        args.finish()?;
+        Ok(action)
+    }
+
+    /// The names in `drop diagtool sctp.data of=…`. They are defined further down,
+    /// otherwise the messages could have been acknowledged already.
+    fn dropped_messages(&mut self, names: &str) -> Result<Vec<String>> {
+        ensure!(
+            !self.sack_changed,
+            "`drop` cannot be combined with `stop` or `delay diagtool sctp.sack`"
+        );
+        ensure!(
+            self.dropped.is_empty(),
+            "there is already a `drop`, it can contain several messages: `of=a,b`"
+        );
+        let names: Vec<_> = names.split(',').map(str::to_owned).collect();
+        ensure!(
+            names.len() <= MAX_DROPPED_MESSAGES,
+            "`drop` can contain at most {MAX_DROPPED_MESSAGES} messages"
+        );
+        for name in &names {
+            check_name(name)?;
+            ensure!(
+                !self.names.contains_key(name),
+                "`drop` must be above the line that sends `{name}`"
+            );
+        }
+        self.dropped.clone_from(&names);
+        Ok(names)
+    }
+
+    /// A condition the diagtool can evaluate from the packets it receives.
+    fn check_diagtool(&mut self, items: &[Item]) -> Result<Action> {
+        // check diagtool no sctp.data rtx of=last before sctp.heartbeat
+        if let [Item::Word("no"), rest @ ..] = items {
+            let mut args = Args::new(rest)?;
+            ensure!(args.command == "sctp.data", "expected `no sctp.data`");
+            let name = self.message(args.required("of")?)?;
+            ensure!(
+                args.word_pair("before") == Some("sctp.heartbeat"),
+                "`no sctp.data` needs `before sctp.heartbeat`"
+            );
+            ensure!(
+                self.options.contains("sctp.heartbeat"),
+                "`before sctp.heartbeat` needs `setup testobj sctp.heartbeat`"
+            );
+            let path = args.optional("path")?;
+            let path = path.map(|path| self.path(path)).transpose()?;
+            if let Some(path) = path {
+                self.need_path(path)?;
+            }
+            let action = if args.word("rtx") {
+                ensure!(
+                    self.names[&name] == Named::Message { received: true },
+                    "`wait diagtool sctp.data of={name}` must be above this check"
+                );
+                Action::CheckNotRetransmitted { name, path }
+            } else {
+                // An earlier HEARTBEAT would say nothing about this message.
+                ensure!(
+                    self.after_sync,
+                    "this check needs a `sync` directly above it, so that the time is defined"
+                );
+                Action::CheckNotSent { name, path }
+            };
+            args.finish()?;
+            return Ok(action);
+        }
+        let mut args = Args::new(items)?;
+        // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
+        if args.command == "sctp.forward_tsn" {
+            let name = self.message(args.required("of")?)?;
+            ensure!(
+                args.required_with("ssn", "!=")?.strip_suffix(".ssn") == Some(&name),
+                "`ssn` can only be compared with `{name}.ssn`"
+            );
+            args.finish()?;
+            ensure!(
+                self.skipped.replace(name.clone()).is_none(),
+                "`sctp.forward_tsn` can only be checked once"
+            );
+            return Ok(Action::CheckSkippedSsn(name));
+        }
+        // check diagtool sctp.reconfig_resp req=reset2.seq result=performed
+        ensure!(
+            args.command == "sctp.reconfig_resp",
+            "expected `no sctp.data`, `sctp.forward_tsn` or `sctp.reconfig_resp`"
+        );
+        let reset = self.reset_reference(args.required("req")?)?;
+        ensure!(
+            self.names[&reset] == Named::Reset { result: true },
+            "`wait diagtool sctp.reconfig_resp req={reset}.seq` must be above this check"
+        );
+        let expected = reset_result(args.required("result")?)?;
+        args.finish()?;
+        Ok(Action::CheckResetResult { reset, expected })
+    }
+
+    /// A condition about what the application or the stack reports.
+    fn check_testobject(&mut self, items: &[Item]) -> Result<Action> {
+        // check testobj no sctp.message of=fresh
+        if let [Item::Word("no"), rest @ ..] = items {
+            let mut args = Args::new(rest)?;
+            ensure!(args.command == "sctp.message", "expected `no sctp.message`");
+            let name = args.required("of")?;
+            ensure!(
+                self.awaited.contains(name),
+                "`wait testobj sctp.message of={name} or sctp.ended` or a wait for a message sent later must be above this check"
+            );
+            args.finish()?;
+            return Ok(Action::CheckNotDelivered(name.to_owned()));
+        }
+        // check testobj crash before sctp.data of=substitute
+        if let [Item::Word("crash"), rest @ ..] = items {
+            let mut args = Args::of_verb("crash", rest);
+            ensure!(
+                args.word_pair("before") == Some("sctp.data"),
+                "`crash` needs `before sctp.data of=<name>`"
+            );
+            let name = self.message(args.required("of")?)?;
+            args.finish()?;
+            self.ended = true;
+            return Ok(Action::CheckCrash(name));
+        }
+        // check testobj sctp.status unack>=1
+        let mut args = Args::new(items)?;
+        ensure!(
+            args.command == "sctp.status",
+            "expected `no sctp.message`, `sctp.status` or `crash`"
+        );
+        self.testobject_is_free()?;
+        ensure!(
+            self.after_sync,
+            "this check needs a `sync` directly above it, so that the time is defined"
+        );
+        ensure!(
+            args.required_with("unack", ">=")? == "1",
+            "`unack` can only be compared with 1"
+        );
+        args.finish()?;
+        self.ended = true;
+        Ok(Action::CheckUnacknowledged)
+    }
+
+    fn testobject_is_free(&self) -> Result<()> {
+        ensure!(
+            !self.only_receives,
+            "the testobject only reports messages after `wait testobj sctp.message`"
+        );
+        Ok(())
+    }
+
+    /// Takes the name after `as`.
+    fn new_name(&self, args: &mut Args) -> Result<String> {
+        let name = args
+            .word_pair("as")
+            .with_context(|| format!("`{}` needs a name: `as <name>`", args.command))?;
+        check_name(name)?;
+        ensure!(
+            !self.names.contains_key(name),
+            "name `{name}` is already in use"
+        );
+        Ok(name.to_owned())
+    }
+
+    fn define(&mut self, name: &str, named: Named) {
+        self.names.insert(name.to_owned(), named);
+    }
+
+    /// Returns the name in a value such as `last.tsn`.
+    fn data_reference(&self, value: &str) -> Result<String> {
+        let name = value.strip_suffix(".tsn").unwrap_or_default();
+        ensure!(
+            matches!(self.names.get(name), Some(Named::Data { .. })),
+            "`{value}` is not the TSN of a message of the diagtool"
+        );
+        Ok(name.to_owned())
+    }
+
+    /// Returns the name in a value such as `reset1.seq`.
+    fn reset_reference(&self, value: &str) -> Result<String> {
+        let name = value.strip_suffix(".seq").unwrap_or_default();
+        ensure!(
+            matches!(self.names.get(name), Some(Named::Reset { .. })),
+            "`{value}` is not the number of a stream reset"
+        );
+        Ok(name.to_owned())
+    }
+
+    fn sent_data(&self, name: &str) -> Result<String> {
+        ensure!(
+            self.names.get(name) == Some(&Named::Data { sent: true }),
+            "`{name}` is not a message the diagtool has sent"
+        );
+        Ok(name.to_owned())
+    }
+
+    fn message(&self, name: &str) -> Result<String> {
+        ensure!(
+            matches!(self.names.get(name), Some(Named::Message { .. })),
+            "`{name}` is not a message of the testobject"
+        );
+        Ok(name.to_owned())
+    }
+
+    fn stream(&self, value: &str) -> Result<u16> {
+        let sid = number("sid", value)?;
+        let streams = self.streams.unwrap_or_default();
+        ensure!(
+            sid < streams,
+            "stream {sid} does not exist, `streams={streams}` starts at 0"
+        );
+        Ok(sid)
+    }
+
+    /// The number of a path. Path n connects the n-th addresses of both sides.
+    fn path(&self, value: &str) -> Result<usize> {
+        ensure!(
+            self.paths() > 1,
+            "`path` needs two addresses, `addrs=2` or `addrs=ipv4,ipv6` at `setup diagtool sctp.init`"
+        );
+        let path = number("path", value)?;
+        ensure!(
+            (1..=self.paths()).contains(&path),
+            "path {path} does not exist, only 1 and 2"
+        );
+        Ok(path)
+    }
+
+    /// Takes `path`, by default the first one. Nothing can be sent on a stopped path.
+    fn path_to_send(&self, args: &mut Args) -> Result<usize> {
+        let path = args.optional("path")?;
+        let path = path.map_or(Ok(1), |path| self.path(path))?;
+        self.need_path(path)?;
+        Ok(path)
+    }
+
+    fn need_path(&self, path: usize) -> Result<()> {
+        ensure!(
+            self.stopped_path != Some(path),
+            "path {path} does not work here, because of `stop diagtool path={path}`"
+        );
+        Ok(())
+    }
+
+    /// A duration such as `1s`, or one derived from the RTO: `5*sctp.rto`,
+    /// `sctp.rto/2`.
+    fn time(&self, key: &str, value: &str) -> Result<Time> {
+        let (number_text, time): (_, fn(u32) -> Time) =
+            if let Some(factor) = value.strip_suffix("*sctp.rto") {
+                (factor, Time::RtoMultipliedBy)
+            } else if let Some(divisor) = value.strip_prefix("sctp.rto/") {
+                (divisor, Time::RtoDividedBy)
+            } else {
+                return Ok(Time::Fixed(duration(key, value)?));
+            };
+        ensure!(
+            self.options.contains("sctp.rto"),
+            "`{value}` needs `setup testobj sctp.rto` above it"
+        );
+        let number = number(key, number_text)?;
+        ensure!(number > 0, "`{value}` must not contain 0");
+        Ok(time(number))
+    }
+}
+
+/// Takes `log=on|off`. Returns true if it is missing.
+fn log_field(args: &mut Args) -> Result<bool> {
+    match args.optional("log")? {
+        None | Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(_) => bail!("`log` must be `on` or `off`"),
+    }
+}
+
+/// Whether this could be the name of an actor in a test with several testobjects
+/// or diagtools. There is none yet. Such names cannot be used for anything else, so
+/// that they can be added without changing the meaning of any specification.
+fn is_future_actor(name: &str) -> bool {
+    ["testobj", "diagtool"].iter().any(|actor| {
+        let suffix = name.strip_prefix(actor);
+        suffix.is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// Names are used as identifiers, so they follow the rules of Rust.
+fn check_name(name: &str) -> Result<()> {
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    ensure!(
+        valid,
+        "`{name}` is not a valid name, use lower case letters, digits and `_`"
+    );
+    ensure!(
+        name.len() <= MAX_NAME_LENGTH,
+        "`{name}` is longer than {MAX_NAME_LENGTH} characters"
+    );
+    // `last` leads to variables such as `last_tsn`.
+    let reserved = name.ends_with("_tsn") || name.ends_with("_result") || is_future_actor(name);
+    ensure!(
+        !reserved && !RESERVED_NAMES.contains(&name),
+        "`{name}` is reserved"
+    );
+    Ok(())
+}
+
+fn reset_result(value: &str) -> Result<ResetResult> {
+    match value {
+        "performed" => Ok(ResetResult::Performed),
+        "in_progress" => Ok(ResetResult::InProgress),
+        _ => bail!("unknown result `{value}`, expected `performed` or `in_progress`"),
+    }
+}
+
+fn number<T: std::str::FromStr>(key: &str, value: &str) -> Result<T> {
+    value
+        .parse()
+        .ok()
+        .with_context(|| format!("`{key}` must be a number, not `{value}`"))
+}
+
+fn duration(key: &str, value: &str) -> Result<Duration> {
+    let parsed = if let Some(number) = value.strip_suffix("ms") {
+        number.parse().map(Duration::from_millis)
+    } else {
+        value
+            .strip_suffix('s')
+            .unwrap_or_default()
+            .parse()
+            .map(Duration::from_secs)
+    };
+    parsed
+        .ok()
+        .filter(|time| time.as_secs() < 3600)
+        .with_context(|| format!("`{key}` must be a duration such as `10ms` or `1s`"))
+}
+
+fn size(key: &str, value: &str) -> Result<Size> {
+    let (digits, kilo) = match value.strip_suffix('K') {
+        Some(digits) => (digits, 1),
+        None => value.strip_suffix('M').map_or((value, 0), |d| (d, 2)),
+    };
+    digits
+        .parse()
+        .ok()
+        // The option is a signed 32 bit number in C.
+        .filter(|number: &u32| {
+            let bytes = u64::from(*number) * 1024_u64.pow(kilo);
+            i32::try_from(bytes).is_ok()
+        })
+        .map(|number| Size {
+            number,
+            kilo: kilo as usize,
+        })
+        .with_context(|| format!("`{key}` must be a size such as `4096`, `64K` or `2M`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = "sctpoutlier 1\ntest demo\ntitle Demo\ntestobj dcsctp\n\n";
+    const SETUP: &str = "setup testobj role=server\n\
+                         setup testobj sctp.rto=20ms\n\
+                         setup testobj sctp.heartbeat=5*sctp.rto\n\
+                         setup diagtool sctp.init ext=reconfig streams=3\n\
+                         connect diagtool\n";
+
+    fn parse(body: &str) -> Result<Spec> {
+        Spec::parse(&format!("{HEADER}{SETUP}{body}"))
+    }
+
+    fn error(body: &str) -> String {
+        format!("{:#}", parse(body).unwrap_err())
+    }
+
+    #[test]
+    fn parses_items_and_comments() {
+        let (_, (items, comment)) =
+            line("  wait diagtool sctp.sack cum_tsn >= old.tsn  # comment").unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items[3],
+            Item::Field {
+                key: "cum_tsn",
+                op: ">=",
+                value: "old.tsn"
+            }
+        );
+        assert_eq!(comment, Some(" comment"));
+        assert_eq!(
+            line("# only a comment").unwrap().1,
+            (vec![], Some(" only a comment"))
+        );
+        assert_eq!(line("").unwrap().1, (vec![], None));
+    }
+
+    #[test]
+    fn separates_description_steps_and_explanations() {
+        let text = format!(
+            "{HEADER}# What the\n# test shows.\n#\n# More.\n\n# Ignored.\n\n# Setup.\n{SETUP}\n\
+             # First.\nsend diagtool sctp.data sid=0 as a   # trailing\n# Second.\n\
+             send diagtool sctp.data sid=0 as b\n"
+        );
+        let spec = Spec::parse(&text).unwrap();
+        assert_eq!(spec.description, ["What the test shows.", "More."]);
+        let explanations: Vec<_> = spec.steps.iter().map(|s| s.explanation.join("|")).collect();
+        assert_eq!(explanations, ["Setup.", "First.", "Second."]);
+        let statement = &spec.steps[1].statements[0];
+        assert_eq!(statement.source, "send diagtool sctp.data sid=0 as a");
+        assert_eq!(statement.comment.as_deref(), Some("trailing"));
+    }
+
+    #[test]
+    fn counts_the_ssn_per_stream() {
+        let spec = parse(
+            "send diagtool sctp.data sid=1 as a\nsend diagtool sctp.data sid=1 as b\n\
+             send diagtool sctp.data sid=2 as c\n\
+             send diagtool sctp.reconfig out_reset sids=1 last_tsn=b.tsn as r\n\
+             send diagtool sctp.data sid=1 as d\nsend diagtool sctp.data sid=1 ssn=7 as e\n\
+             send diagtool sctp.data sid=1 as f\n",
+        )
+        .unwrap();
+        let numbers: Vec<_> = spec
+            .statements()
+            .filter_map(|s| match s.action {
+                Action::SendData { ssn, .. } => Some(ssn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, [0, 1, 0, 0, 7, 8]);
+    }
+
+    #[test]
+    fn reports_errors_with_line_numbers() {
+        assert!(
+            error("send diagtool sctp.dta sid=1")
+                .contains("line 11: the diagtool cannot `send` `sctp.dta`")
+        );
+        assert!(
+            error("\nsend diagtool sctp.data sid=1 sdi=1 as a")
+                .contains("line 12: `sctp.data` has no field `sdi`")
+        );
+        assert!(error("send diagtool sctp.data sid=").contains("line 11: syntax error"));
+        assert!(error("send diagtool sctp.data as a").contains("`sctp.data` needs `sid=…`"));
+        assert!(error("send diagtool sctp.data sid=1").contains("needs a name"));
+        assert!(error("send diagtool sctp.data sid=3 as a").contains("stream 3 does not exist"));
+        assert!(error("send diagtool sctp.data sid=1 as Old").contains("not a valid name"));
+        assert!(error("send diagtool sctp.data sid=1 as loop").contains("reserved"));
+        assert!(error("send sctp.data sid=1").contains("expected `diagtool` or `testobj`"));
+        assert!(error("throw diagtool sctp.data").contains("does not know the verb `throw`"));
+        assert!(error("flood diagtool sctp.data").contains("does not know the verb `flood`"));
+        assert!(error("send testobj sctp.data").contains("cannot `send` `sctp.data`"));
+        assert!(error("wait diagtool sctp.sack cum_tsn>=x.tsn").contains("`x.tsn` is not the TSN"));
+        assert!(error("wait diagtool sctp.sack cum_tsn=x.tsn").contains("`cum_tsn` needs `>=`"));
+    }
+
+    #[test]
+    fn checks_the_order_of_setup_and_actions() {
+        assert!(error("setup testobj sctp.nodelay=on").contains("must be above `connect`"));
+        let missing = |text: &str| format!("{:#}", Spec::parse(text).unwrap_err());
+        let twice = "setup testobj role=server\nsetup testobj sctp.nodelay=on\n\
+                     setup testobj sctp.nodelay=on";
+        assert!(missing(&format!("{HEADER}{twice}")).contains("`sctp.nodelay` is already set"));
+        assert!(missing(HEADER).contains("`connect diagtool` is missing"));
+        assert!(missing(&format!("{HEADER}connect diagtool")).contains("role=server` is missing"));
+        let late = format!("{HEADER}setup testobj sctp.nodelay=on\nsetup testobj role=server");
+        assert!(missing(&late).contains("must be first"));
+        assert!(missing(&late.replace("server", "client")).contains("must be first"));
+        assert!(
+            missing(&format!("{HEADER}setup testobj role=client")).contains("only be `server`")
+        );
+        assert!(missing(&format!("{HEADER}setup testobj server")).contains("<setting>=<value>"));
+        assert!(missing(&format!("{HEADER}sync a")).contains("must come first"));
+        assert!(
+            error("hold diagtool sctp.data sid=0 as a").contains("`release diagtool a` is missing")
+        );
+    }
+
+    #[test]
+    fn knows_the_stack() {
+        assert_eq!(parse("").unwrap().stack, Stack::Dcsctp);
+        let other = format!("{HEADER}{SETUP}").replace("dcsctp", "usrsctp");
+        assert_eq!(Spec::parse(&other).unwrap().stack, Stack::Usrsctp);
+        let error = |header: String| {
+            let error = Spec::parse(&format!("{header}{SETUP}")).unwrap_err();
+            format!("{error:#}")
+        };
+        let unknown = error(HEADER.replace("dcsctp", "lksctp"));
+        assert!(unknown.contains("unknown stack `lksctp`"));
+        let missing = error(HEADER.replace("testobj dcsctp\n", ""));
+        assert!(missing.contains("must end with `testobj usrsctp`"));
+    }
+
+    #[test]
+    fn reserves_the_names_of_further_actors() {
+        assert!(error("wait testobj2 sctp.dry").contains("`testobj2` is reserved"));
+        assert!(error("wait diagtool2 sctp.abort").contains("`diagtool2` is reserved"));
+        for name in ["testobj", "testobj2", "diagtool", "diagtool12"] {
+            let send = format!("send diagtool sctp.data sid=0 as {name}");
+            assert!(error(&send).contains("is reserved"), "{name}");
+        }
+        parse("send diagtool sctp.data sid=0 as testobject").unwrap();
+    }
+
+    #[test]
+    fn checks_paths() {
+        let two = format!("{HEADER}{SETUP}")
+            .replace("testobj dcsctp", "testobj usrsctp")
+            .replace("streams=3", "streams=3 addrs=2")
+            .replace(
+                "setup diagtool",
+                "setup testobj sctp.addrs=2\nsetup diagtool",
+            );
+        let parse_two = |body: &str| Spec::parse(&format!("{two}{body}"));
+        let error_two = |body: &str| format!("{:#}", parse_two(body).unwrap_err());
+        let spec = parse_two(
+            "send diagtool sctp.data sid=0 as a\nsend diagtool sctp.data sid=0 as b path=2\n\
+             send testobj sctp.message sid=0 as c\nstop diagtool path=1\n\
+             wait diagtool sctp.data of=c path=2\nresume diagtool path=1\n\
+             close diagtool sctp.shutdown\n",
+        )
+        .unwrap();
+        assert!(spec.supports(Stack::Usrsctp) && !spec.supports(Stack::Dcsctp));
+        let paths = spec.statements().filter_map(|s| match s.action {
+            Action::SendData { path, .. } => Some(path),
+            _ => None,
+        });
+        assert_eq!(paths.collect::<Vec<_>>(), [1, 2]);
+
+        let send = "send diagtool sctp.data sid=0 as a";
+        assert!(error(&format!("{send} path=2")).contains("`path` needs two addresses"));
+        assert!(error("stop diagtool path=1").contains("`path` needs two addresses"));
+        assert!(error_two(&format!("{send} path=3")).contains("path 3 does not exist"));
+        assert!(error_two("hold diagtool sctp.data sid=0 as a path=2").contains("no field `path`"));
+        assert!(error_two("resume diagtool path=1").contains("needs `stop diagtool path=1`"));
+        assert!(error_two("stop diagtool path=1\nstop diagtool path=2").contains("has to work"));
+        let stopped = format!("stop diagtool path=1\n{send}");
+        assert!(error_two(&stopped).contains("path 1 does not work here"));
+        parse_two(&format!("{stopped} path=2")).unwrap();
+        let message = "send testobj sctp.message sid=0 as m\n";
+        let wait = format!("{message}wait diagtool sctp.data of=m rtx>=1 path=2");
+        assert!(error_two(&wait).contains("cannot be combined"));
+
+        let check = "check diagtool no sctp.data of=m before sctp.heartbeat";
+        let checked = |start: &str, path: &str| -> Result<Option<usize>> {
+            let spec = parse_two(&format!("{start}{message}sync a\n{check}{path} # not sent"))?;
+            let checked = spec.statements().find_map(|s| match s.action {
+                Action::CheckNotSent { path, .. } => Some(path),
+                _ => None,
+            });
+            Ok(checked.unwrap())
+        };
+        assert_eq!(checked("", "").unwrap(), None);
+        assert_eq!(checked("", " path=2").unwrap(), Some(2));
+        let stopped = "stop diagtool path=1\nsync stopped\n";
+        assert_eq!(checked(stopped, "").unwrap(), None);
+        assert_eq!(checked(stopped, " path=2").unwrap(), Some(2));
+        assert!(checked(stopped, " path=1").is_err());
+        assert!(
+            error(&format!("{message}sync a\n{check} path=1 # x")).contains("needs two addresses")
+        );
+
+        // The testobject must not be faster than the diagtool.
+        for change in [
+            "stop diagtool sctp.sack",
+            "drop diagtool sctp.data of=m",
+            "stop diagtool path=1",
+        ] {
+            let text = format!("{change}\n{message}");
+            assert!(error_two(&text).contains("a `sync` is needed"));
+            parse_two(&format!("{change}\nsync a\n{message}")).unwrap();
+        }
+        parse(&format!("stop diagtool sctp.sack\n{message}")).unwrap();
+
+        let error = |text: &str| format!("{:#}", Spec::parse(text).unwrap_err());
+        assert!(error(&two.replace(" addrs=2", "")).contains("need the same value"));
+        let mixed = two.replace(" addrs=2", " addrs=ipv4,ipv6");
+        assert!(error(&mixed).contains("need the same value"));
+        let mixed = two.replace("addrs=2", "addrs=ipv4,ipv6");
+        let spec = Spec::parse(&format!("{mixed}{send} path=2")).unwrap();
+        assert_eq!(spec.addresses.list(), ["127.0.0.1", "::1"]);
+        let ipv6 = two.replace("addrs=2", "addrs=ipv6");
+        assert!(!Spec::parse(&ipv6).unwrap().supports(Stack::Dcsctp));
+        assert!(error(&format!("{ipv6}{send} path=1")).contains("needs two addresses"));
+        assert!(error(&two.replace("addrs=2", "addrs=ipv6,ipv4")).contains("can only be `2`"));
+        assert!(error(&two.replace("usrsctp", "dcsctp")).contains("dcsctp does not support"));
+        assert!(error(&two.replace("sctp.addrs=2", "sctp.addrs=3")).contains("can only be `2`"));
+    }
+
+    #[test]
+    fn checks_log() {
+        parse("stop diagtool sctp.sack log=off\nsync a log=on").unwrap();
+        assert!(error("stop diagtool sctp.sack log=no").contains("`log` must be `on` or `off`"));
+        assert!(error("wait testobj sctp.dry log=off").contains("has no field `log`"));
+    }
+
+    #[test]
+    fn checks_sync_points() {
+        parse("flood testobj sctp.message sid=0 as x until=a\nsync a\n").unwrap();
+        assert!(
+            error("flood testobj sctp.message sid=0 as x until=a").contains("needs a `sync a`")
+        );
+        assert!(
+            error("sync a\nflood testobj sctp.message sid=0 as x until=a")
+                .contains("already passed")
+        );
+        assert!(
+            error("flood testobj sctp.message sid=0 as x until=a\nsync b\nsync a")
+                .contains("busy until `sync a`")
+        );
+        assert!(error("sync a\nsync a").contains("line 12: sync point `a` already exists"));
+        assert!(
+            error("send diagtool sctp.data sid=0 as a\nwait testobj sctp.message of=a\nsync a")
+                .contains("only reports messages")
+        );
+    }
+
+    #[test]
+    fn checks_durations_and_sizes() {
+        assert!(error("delay diagtool sctp.sack by=10").contains("`by` must be a duration"));
+        parse("delay diagtool sctp.sack by=sctp.rto/2").unwrap();
+        assert!(error("delay diagtool sctp.sack by=sctp.rto/0").contains("must not contain 0"));
+        assert!(error("delay diagtool sctp.sack by=x*sctp.rto").contains("must be a number"));
+        let early = "setup testobj role=server\nsetup testobj sctp.heartbeat=2*sctp.rto";
+        let early = Spec::parse(&format!("{HEADER}{early}")).unwrap_err();
+        assert!(format!("{early:#}").contains("needs `setup testobj sctp.rto` above it"));
+        let bytes = |text| size("x", text).map(|s| (s.number, s.kilo)).ok();
+        assert_eq!(bytes("4096"), Some((4096, 0)));
+        assert_eq!(bytes("2M"), Some((2, 2)));
+        assert_eq!(bytes("2048M"), None);
+        assert_eq!(bytes("big"), None);
+    }
+
+    #[test]
+    fn checks_acknowledgements() {
+        let modes = "stop diagtool sctp.sack\nresume diagtool sctp.sack\n\
+                     delay diagtool sctp.sack by=10ms\ndelay diagtool sctp.sack until=rtx\n";
+        let spec = parse(modes).unwrap();
+        let modes: Vec<_> = spec
+            .statements()
+            .filter_map(|s| match &s.action {
+                Action::SetSack(sack) => Some(sack.clone()),
+                _ => None,
+            })
+            .collect();
+        let delay = Time::Fixed(Duration::from_millis(10));
+        assert_eq!(
+            modes,
+            [
+                Sack::Never,
+                Sack::Immediately,
+                Sack::After(delay),
+                Sack::AfterRetransmission
+            ]
+        );
+        assert!(error("resume diagtool sctp.sack").contains("needs `stop` or `delay` above"));
+        assert!(error("stop diagtool sctp.sack by=10ms").contains("has no field `by`"));
+        for fields in ["", " until=dry", " by=10ms until=rtx"] {
+            let delay = format!("delay diagtool sctp.sack{fields}");
+            assert!(error(&delay).contains("needs `by=<time>` or `until=rtx`"));
+        }
+        assert!(error("set diagtool sctp.sack off").contains("does not know the verb `set`"));
+    }
+
+    #[test]
+    fn checks_dropped_messages() {
+        let drop = "drop diagtool sctp.data of=a,b\n";
+        let send = "send testobj sctp.message sid=0 as a\nsend testobj sctp.message sid=0 as b\n";
+        let spec = parse(&format!("{drop}{send}")).unwrap();
+        let names = ["a", "b"].map(str::to_owned).to_vec();
+        assert!(
+            spec.statements()
+                .any(|s| s.action == Action::Drop(names.clone()))
+        );
+
+        assert!(error(drop).contains("is not a message of the testobject"));
+        assert!(error(&format!("{send}{drop}")).contains("above the line that sends `a`"));
+        assert!(error("drop diagtool sctp.data of=a,b,c").contains("at most 2"));
+        assert!(error("drop diagtool sctp.data").contains("needs `of=…`"));
+        assert!(error(&format!("{drop}drop diagtool sctp.data of=c")).contains("already a `drop`"));
+        for sack in [
+            "stop diagtool sctp.sack\n",
+            "delay diagtool sctp.sack until=rtx\n",
+        ] {
+            assert!(error(&format!("{drop}{sack}")).contains("cannot be combined with `drop`"));
+            assert!(error(&format!("{sack}{drop}")).contains("cannot be combined with `stop`"));
+        }
+    }
+
+    #[test]
+    fn checks_conditions() {
+        let body = "send diagtool sctp.data sid=1 as a\n\
+                    send diagtool sctp.reconfig out_reset sids=1 last_tsn=a.tsn as r\n\
+                    wait diagtool sctp.reconfig_resp req=r.seq\n\
+                    send testobj sctp.message sid=0 as m\nwait diagtool sctp.data of=m\nsync s\n";
+        for condition in [
+            "check diagtool sctp.reconfig_resp req=r.seq result=performed # x",
+            "check diagtool sctp.reconfig_resp req=r.seq result = in_progress # x",
+            "check testobj sctp.status unack>=1 # x",
+            "check diagtool no sctp.data rtx of=m before sctp.heartbeat # x",
+            "check diagtool no sctp.data of=m before sctp.heartbeat # x",
+            "wait testobj sctp.message of=a or sctp.ended\ncheck testobj no sctp.message of=a # x",
+            "send diagtool sctp.data sid=0 as b\nwait testobj sctp.message of=b\n\
+             check testobj no sctp.message of=a # x",
+        ] {
+            parse(&format!("{body}{condition}\n")).unwrap();
+        }
+        let error = |condition: &str| error(&format!("{body}{condition}"));
+        let result = "check diagtool sctp.reconfig_resp req=r.seq result";
+        assert!(error(&format!("{result}=performed")).contains("needs a comment"));
+        assert!(error(&format!("{result}=done # x")).contains("unknown result `done`"));
+        assert!(
+            error("check diagtool sctp.reconfig_resp req=a.seq result=performed # x")
+                .contains("is not the number of a stream reset")
+        );
+        assert!(error("check diagtool no sctp.data of=m # x").contains("needs `before"));
+        assert!(
+            error("check diagtool no sctp.data of=a before sctp.heartbeat # x")
+                .contains("not a message of the testobject")
+        );
+        assert!(
+            error("stop diagtool sctp.sack\ncheck diagtool no sctp.data of=m before sctp.heartbeat # x")
+                .contains("needs a `sync` directly above")
+        );
+        assert!(
+            error("check testobj no sctp.message of=a # x").contains("must be above this check")
+        );
+        assert!(
+            error("wait testobj sctp.message of=a\ncheck testobj no sctp.message of=a # x")
+                .contains("must be above this check")
+        );
+        assert!(
+            error("check testobj sctp.status unack>=1 # x\nsync t").contains("must be the last")
+        );
+        assert!(
+            error("stop diagtool sctp.sack\ncheck testobj sctp.status unack>=1 # x")
+                .contains("needs a `sync` directly above")
+        );
+    }
+
+    #[test]
+    fn checks_partial_reliability() {
+        let parse = |body: &str| {
+            let setup = SETUP.replace("ext=reconfig", "ext=reconfig,forward_tsn");
+            Spec::parse(&format!("{HEADER}{setup}{body}"))
+        };
+        let error = |body: &str| format!("{:#}", parse(body).unwrap_err());
+        let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
+        let wait = "wait testobj sctp.send_failed\n";
+        let substitute = "send testobj sctp.message sid=0 as b\n";
+        let crash = "check testobj crash before sctp.data of=b # x\n";
+        parse(&format!("{send}{wait}{substitute}{crash}")).unwrap();
+
+        assert!(super::tests::error(send).contains("needs `ext=forward_tsn`"));
+        assert!(error(wait).contains("needs a message with `max_rtx` above"));
+        for below in [
+            "",
+            "sync s\n",
+            "stop diagtool sctp.sack\n",
+            wait,
+            &substitute.replace("as b", "count=2 as b"),
+            &substitute.replace("as b", "max_rtx=0 as b"),
+        ] {
+            assert!(error(&format!("{send}{wait}{below}")).contains("directly below it"));
+        }
+        for later in ["sync s\n", "wait testobj sctp.dry\n", wait] {
+            let body = format!("{send}{wait}{substitute}{later}");
+            assert!(error(&body).contains("can only send one message after"));
+        }
+        for other in [
+            "wait testobj sctp.dry\n",
+            "send testobj sctp.message sid=0 count=2 each=sctp.dry as c\n",
+        ] {
+            assert!(error(&format!("{send}{other}{wait}")).contains("cannot be combined"));
+        }
+
+        assert!(error(&format!("{send}check testobj crash of=a # x")).contains("needs `before"));
+        let early = format!("{send}{}sync s", crash.replace("of=b", "of=a"));
+        assert!(error(&early).contains("must be the last"));
+        assert!(error(crash).contains("`b` is not a message of the testobject"));
+    }
+
+    #[test]
+    fn checks_the_ssn_of_a_skipped_message() {
+        let parse = |body: &str| {
+            let setup = SETUP.replace("ext=reconfig", "ext=forward_tsn");
+            Spec::parse(&format!("{HEADER}{setup}{body}"))
+        };
+        let error = |body: &str| format!("{:#}", parse(body).unwrap_err());
+        let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
+        let other = "send testobj sctp.message sid=0 as b\n";
+        let check = "check diagtool sctp.forward_tsn of=a ssn!=a.ssn # x\n";
+        parse(&format!("{send}{other}{check}")).unwrap();
+
+        assert!(error(check).contains("`a` is not a message of the testobject"));
+        let same_ssn = check.replace("!=", "=");
+        assert!(error(&format!("{send}{same_ssn}")).contains("`ssn` needs `!=`"));
+        for wrong in ["b.ssn", "a.tsn", "0"] {
+            let check = check.replace("a.ssn", wrong);
+            assert!(error(&format!("{send}{other}{check}")).contains("compared with `a.ssn`"));
+        }
+        assert!(error(&format!("{send}{check}{check}")).contains("only be checked once"));
+        for body in [
+            format!("{}{check}", send.replace("max_rtx=0 ", "")),
+            format!("{}{check}", send.replace("max_rtx=0", "max_rtx=0 count=2")),
+            format!("{send}{check}{}", send.replace("as a", "as b")),
+        ] {
+            assert!(error(&body).contains("needs exactly one message with `max_rtx`"));
+        }
+    }
+
+    #[test]
+    fn checks_extensions() {
+        let error = |ext: &str| {
+            let setup = SETUP.replace("ext=reconfig", ext);
+            format!(
+                "{:#}",
+                Spec::parse(&format!("{HEADER}{setup}")).unwrap_err()
+            )
+        };
+        assert!(error("ext=reconfig,reconfig").contains("occurs twice"));
+        assert!(error("ext=reconfig,").contains("unknown extension ``"));
+    }
+
+    #[test]
+    fn rejects_other_versions_and_unsafe_text() {
+        assert!(Spec::parse("sctpoutlier 2\ntest demo\ntitle Demo\n").is_err());
+        assert!(Spec::parse("test demo\n").is_err());
+        assert!(error("# */ int x;").contains("not allowed"));
+        assert!(error("# \u{202e}hidden").contains("only printable ASCII"));
+    }
+}
