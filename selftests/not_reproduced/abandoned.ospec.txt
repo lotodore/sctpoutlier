@@ -3,10 +3,10 @@ test    abandoned
 title   A message is sent after another one has been abandoned
 testobj dcsctp
 
-# Self test of sctpoutlier, not a bug. The application sends a message as soon as
-# the stack reports that it has abandoned another one. Every correct SCTP stack
-# does this. The condition is not fulfilled and the result is always NOT
-# REPRODUCED.
+# Self test of sctpoutlier, not a bug. The application sends a message as soon
+# as the implementation reports that it has abandoned another one. Every correct
+# SCTP implementation does this. The condition is not fulfilled and the result
+# is always NOT REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.nodelay=on

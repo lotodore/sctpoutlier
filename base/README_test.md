@@ -3,19 +3,19 @@ Template for the README.md of every generated test.
 
 {title}, {link}, {description}  from the test specification
 {test}                          name of the test
-{stack}                         stack of the testobject, usrsctp or dcsctp
-{made_for}                      stack the test was made for
+{stack}                         implementation in the testobject, usrsctp or dcsctp
+{made_for}                      implementation the test was made for
 
 Text between "if" and "end" only appears if one of the listed cases applies:
 
 link               the specification contains a link
-cross-check        the stack is not the one the test was made for
-usrsctp, dcsctp    stack of the testobject
+cross-check        the implementation is not the one the test was made for
+usrsctp, dcsctp    implementation in the testobject
 ipv4               the test uses 127.0.0.1, true for most tests
 two-ipv4           the test uses 127.0.0.1 and 127.0.0.2
 ipv6               the test uses ::1
 ipv4-and-ipv6      the test uses 127.0.0.1 and ::1
-usrsctp-opens-port the stack is usrsctp and not only 127.0.0.1 is used
+usrsctp-opens-port the implementation is usrsctp and not only 127.0.0.1 is used
 bug, no-bug        the test has a condition or not
 
 All comments, including this one, are missing in the generated files.
@@ -30,8 +30,8 @@ All comments, including this one, are missing in the generated files.
 
 <!-- if cross-check -->
 The test was made for {made_for}, and the explanations are about {made_for}. This variant
-runs the same test against {stack} instead, to cross-check it with a different stack.
-The expected result is NOT REPRODUCED.
+runs the same test against {stack} instead, to cross-check it with a different
+implementation. The expected result is NOT REPRODUCED.
 
 <!-- end -->
 ## What the test programs do and do not do

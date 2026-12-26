@@ -4,8 +4,8 @@ title   An unacknowledged message is retransmitted
 testobj dcsctp
 
 # Self test of sctpoutlier, not a bug. The diagtool does not acknowledge the
-# message, and every correct SCTP stack sends it again. The condition is not
-# fulfilled and the result is always NOT REPRODUCED.
+# message, and every correct SCTP implementation sends it again. The condition
+# is not fulfilled and the result is always NOT REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.rto=20ms

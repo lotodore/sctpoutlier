@@ -37,8 +37,8 @@ check   testobj   no sctp.message of=old     # what this condition means
 - **Chunks and messages.** The diagtool works with packets, so it sends and expects
   `sctp.data`. The testobject is an application, so it sends and receives an
   `sctp.message`.
-- **Names.** The file has the same name as the test. By convention, a test about a
-  stack starts with the name of the stack, because numbers are only unique within one
+- **Names.** The file has the same name as the test. By convention, a test about an
+  implementation starts with its name, because numbers are only unique within one
   project: `usrsctp_issue<number>` for an issue, `usrsctp_pr<number>` for a pull
   request, `usrsctp_<short name>` for anything else, and the same with `dcsctp`.
   Nothing checks this. `link` is optional and can be any link.
@@ -48,11 +48,11 @@ check   testobj   no sctp.message of=old     # what this condition means
 - **Description.** The first comment block, followed by an empty line. Say honestly
   if something is an observation and not a confirmed bug.
 - Other comments are only for readers of the specification.
-- **Stack.** The header ends with `testobj usrsctp` or `testobj dcsctp`: the stack the
-  test was made for. `--testobj` replaces it when the test is built and run. The
-  explanations are about this stack. The generator nevertheless creates the code for
-  all stacks. The README and the heads of the code files say that the other ones are
-  only a cross-check.
+- **Implementation.** The header ends with `testobj usrsctp` or `testobj dcsctp`: the
+  implementation the test was made for. `--testobj` replaces it when the test is built
+  and run. The explanations are about this implementation. The generator nevertheless
+  creates the code for all implementations. The README and the heads of the code files
+  say that the other ones are only a cross-check.
 - **Actors.** `diagtool` and `testobj` work through their own lines from top to
   bottom, independently of each other. They only wait for each other at a `sync`.
   There is exactly one of each. `testobj2`, `diagtool2` and so on are reserved for
@@ -102,7 +102,7 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `flood testobj sctp.message sid=<n> as <name> until=<sync>` | send without a break until the diagtool arrives at the sync point |
 | `wait testobj sctp.dry` | wait until everything has been acknowledged |
 | `wait testobj sctp.message of=<name> [or sctp.ended]` | wait until the application has received a message, or until the association has ended |
-| `wait testobj sctp.send_failed` | wait until the stack has reported that it has abandoned a message |
+| `wait testobj sctp.send_failed` | wait until the implementation has reported that it has abandoned a message |
 | `sync <name>` | both sides wait for each other |
 
 `log=off` at the end of a `diagtool` or `sync` line switches the packet log off
@@ -119,17 +119,17 @@ without `check` always ends with `NOT REPRODUCED`.
 | `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | the stream reset was answered like this |
 | `check diagtool no sctp.data of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not the message |
 | `check diagtool no sctp.data rtx of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not a retransmission of the message |
-| `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | the stack under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
+| `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
 | `check testobj no sctp.message of=<name>` | the application has not received the message |
-| `check testobj sctp.status unack>=1` | the stack under test reports unacknowledged data |
+| `check testobj sctp.status unack>=1` | the implementation under test reports unacknowledged data |
 | `check testobj crash before sctp.data of=<name>` | the testobject has crashed, the message has not arrived |
 
-**Something that does not happen.** A test cannot wait for it, and a fixed time
-would only be a guess. An SCTP stack sends a HEARTBEAT if it has not sent anything
-for the time set with `sctp.heartbeat`. If the HEARTBEAT comes first, it was idle.
-This needs `setup testobj sctp.heartbeat`, with a longer time than a correct
-retransmission takes. `5*sctp.rto` has proven itself. If neither of them comes, the
-run ends with an error.
+**Something that does not happen.** A test cannot wait for it, and a fixed time would
+only be a guess. An SCTP implementation sends a HEARTBEAT if it has not sent anything
+for the time set with `sctp.heartbeat`. If the HEARTBEAT comes first, it was idle. This
+needs `setup testobj sctp.heartbeat`, with a longer time than a correct retransmission
+takes. `5*sctp.rto` has proven itself. If neither of them comes, the run ends with an
+error.
 
 - Without `rtx`, a `sync` directly above is required, after the line that sends the
   message. Only a HEARTBEAT after this point counts.
@@ -143,7 +143,7 @@ run ends with an error.
 - `check testobj sctp.status` is the last line and needs a `sync` directly above it,
   so that the moment of the question is defined.
 - `check testobj crash` is the last line as well, because nothing can follow a crash.
-  The message has to be one that every correct stack sends.
+  The message has to be one that every correct implementation sends.
 
 **Crashes.** In a test with `check testobj crash`, the testobject reports to the diagtool
 before it ends on its own. If the control connection closes without such a report, it has
@@ -195,7 +195,8 @@ ones.
 - `connect diagtool` also waits until the testobject has checked path 2 with a HEARTBEAT.
   The testobject does not use the path before that.
 - Only one path can be stopped. `sctp.reconfig` and `sctp.shutdown` need path 1.
-- A stack may acknowledge on any path, so `wait diagtool sctp.sack` has no `path`.
+- An implementation may acknowledge on any path, so `wait diagtool sctp.sack` has no
+  `path`.
 - Below `stop diagtool`, `delay` or `drop`, the next `send testobj` needs a `sync` in
   between. While `connect diagtool` waits for path 2, the testobject can already send.
 - `before sctp.heartbeat` waits for a HEARTBEAT on *every* path, because each path has
@@ -206,5 +207,5 @@ ones.
 - In both cases, the message itself counts on every path that works.
 - Packets of different paths can overtake each other, as in a real network.
 
-Check that a correct stack, no matter how it was fixed, does not fulfill the
+Check that a correct implementation, no matter how it was fixed, does not fulfill the
 conditions.

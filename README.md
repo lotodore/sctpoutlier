@@ -1,11 +1,11 @@
 # sctpoutlier
 
-Turns a short description of a problem of an SCTP stack into two small programs that
-reproduce it, packet by packet:
+Turns a short description of a problem of an SCTP implementation into two small programs
+that reproduce it, packet by packet:
 
 - the **diagtool** (Rust) sends hand-made SCTP packets over UDP and can deviate from
   the protocol wherever the test needs it,
-- the **testobject** is an ordinary application on top of the stack under test:
+- the **testobject** is an ordinary application on top of the implementation under test:
   [usrsctp](https://github.com/sctplab/usrsctp) (C) or
   [dcsctp](https://github.com/webrtc/dcsctp) (Rust).
 
@@ -29,8 +29,8 @@ writes everything to `generated/`.
 
 ## Write a test
 
-A specification is a text file, `testspecs/<test>.ospec.txt`. Every test was made for one
-of the two stacks, which is named in the header:
+A specification is a text file, `testspecs/<test>.ospec.txt`. Every test was made for
+one of the two implementations, which is named in the header:
 
 ```
 sctpoutlier 1
@@ -61,8 +61,8 @@ cargo outlier run handshake --repeat 100
 ```
 
 [LANGUAGE.md](LANGUAGE.md) contains the same description of the language.
-[CODEGEN.md](CODEGEN.md) contains the rules for the generated code and explains how to add
-a statement or a stack.
+[CODEGEN.md](CODEGEN.md) contains the rules for the generated code and explains how to
+add a statement or an implementation.
 
 `run` starts new processes for every run and prints a summary. The first error ends the
 series, because it would most likely occur in every further run. The logs of the first
@@ -71,9 +71,9 @@ reproduced run, the first run without the bug and the error are kept in
 `--expect fixed` if it has never occurred. It is 1 if the expectation was not met and 2
 after an error.
 
-`--testobj usrsctp` or `--testobj dcsctp` selects the other stack, as a cross-check.
-Nothing is expected to be reproduced there. `--usrsctp <prefix>` and `--dcsctp <directory>`
-select another version of a stack.
+`--testobj usrsctp` or `--testobj dcsctp` selects the other implementation, as a
+cross-check. Nothing is expected to be reproduced there. `--usrsctp <prefix>` and
+`--dcsctp <directory>` select another version of an implementation.
 
 `cargo outlier check --all` checks that the code in `generated/testcode/` is exactly what
 belongs to the specifications. `cargo outlier gist <test>` copies the files of a test to
@@ -84,7 +84,7 @@ belongs to the specifications. `cargo outlier gist <test>` copies the files of a
 In this repository:
 
 ```
-cargo test                  # generator and generated code, needs no SCTP stack
+cargo test                  # generator and generated code, needs no SCTP implementation
 cargo run -- selftest       # builds and runs the self tests with dcsctp
 ```
 
@@ -96,11 +96,11 @@ usrsctp and its headers are only needed for the same self test with usrsctp:
 cargo run -- selftest --testobj usrsctp
 ```
 
-The specifications in `selftests/` do not contain a bug of a stack. Their results are
-known, so they remain useful when all bugs are fixed: the tests in
+The specifications in `selftests/` do not contain a bug of an implementation. Their
+results are known, so they remain useful when all bugs are fixed: the tests in
 `selftests/reproduced/` always have to end with `REPRODUCED`, those in
-`selftests/not_reproduced/` with `NOT REPRODUCED` and those in `selftests/error/`
-with `ERROR`. The exit code is 0 if all results are as expected.
+`selftests/not_reproduced/` with `NOT REPRODUCED` and those in `selftests/error/` with
+`ERROR`. The exit code is 0 if all results are as expected.
 
 dcsctp skips the three tests with several paths, because it leaves the network to the
 application and knows no addresses. A test is also skipped if the computer does not

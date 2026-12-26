@@ -3,9 +3,9 @@ test    missing_ssn
 title   A message is not delivered as long as an earlier one is missing
 testobj dcsctp
 
-# Self test of sctpoutlier, not a bug. The diagtool skips a sequence number (SSN).
-# Every correct SCTP stack has to wait for the missing message. The condition is
-# fulfilled and the result is always REPRODUCED.
+# Self test of sctpoutlier, not a bug. The diagtool skips a sequence number
+# (SSN). Every correct SCTP implementation has to wait for the missing message.
+# The condition is fulfilled and the result is always REPRODUCED.
 
 setup   testobj   role=server
 

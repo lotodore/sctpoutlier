@@ -817,9 +817,9 @@ impl Diagtool {
     /// Whether DATA with the given text has arrived or does so before the next
     /// HEARTBEAT on each path.
     ///
-    /// An SCTP stack sends a HEARTBEAT on a path when it has not sent anything else
-    /// there for some time. This shows that it had nothing to send, without a fixed
-    /// time to wait for.
+    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
+    /// anything else there for some time. This shows that it had nothing to send,
+    /// without a fixed time to wait for.
     pub fn is_sent_before_heartbeat(&mut self, text: &str) -> Result<bool, String> {
         let already_sent = self.received.iter().any(|c| c.is_message(text));
         if already_sent {
@@ -840,10 +840,10 @@ impl Diagtool {
     /// Whether DATA with the given text has arrived on any path, or does so before the
     /// second HEARTBEAT on the given one.
     ///
-    /// An SCTP stack sends a HEARTBEAT on a path when it has not sent anything else
-    /// there for some time. The first one may already have been due when the message was
-    /// sent on another path. Before the second one, there was enough time to change the
-    /// path.
+    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
+    /// anything else there for some time. The first one may already have been due when
+    /// the message was sent on another path. Before the second one, there was enough
+    /// time to change the path.
     pub fn is_sent_before_second_heartbeat(
         &mut self,
         text: &str,
@@ -869,8 +869,9 @@ impl Diagtool {
     /// Whether DATA with the given text has arrived or does so before the next
     /// HEARTBEAT.
     ///
-    /// An SCTP stack sends a HEARTBEAT when it has not sent anything else for some
-    /// time. This shows that it had nothing to send, without a fixed time to wait for.
+    /// An SCTP implementation sends a HEARTBEAT when it has not sent anything else for
+    /// some time. This shows that it had nothing to send, without a fixed time to wait
+    /// for.
     pub fn is_sent_before_heartbeat(&mut self, text: &str) -> Result<bool, String> {
         let already_sent = self.received.iter().any(|c| c.is_message(text));
         if already_sent {

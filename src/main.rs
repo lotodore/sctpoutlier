@@ -40,14 +40,15 @@ Usage: cargo outlier <command>
         --repeat <n>            number of runs, default 1
         --expect reproduced     exit code 0 if the bug occurs at least once (default)
         --expect fixed          exit code 0 if the bug does not occur
-  clean <test>...               delete programs and logs of a test, for all stacks
+  clean <test>...               delete programs and logs of a test, also those of
+                                the cross-checks
   gist <test>                   collect the files to publish, without uploading them
   selftest                      check sctpoutlier itself, in its own directory. Uses
                                 dcsctp, which needs no C compiler, or --testobj usrsctp
         --usrsctp <prefix>      location of usrsctp
         --dcsctp <directory>    source code of dcsctp
 
-  --testobj usrsctp|dcsctp      use this stack for the testobject. Without this option,
+  --testobj usrsctp|dcsctp      implementation in the testobject. Without this option,
                                 generate, build, run and gist use the one in the header
                                 of the specification
 

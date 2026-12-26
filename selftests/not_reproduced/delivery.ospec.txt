@@ -3,9 +3,10 @@ test    delivery
 title   Messages are delivered before and after a stream reset
 testobj dcsctp
 
-# Self test of sctpoutlier, not a bug. After a stream reset, the sequence numbers
-# (SSN) start again with 0. Every correct SCTP stack delivers the new message. The
-# condition is not fulfilled and the result is always NOT REPRODUCED.
+# Self test of sctpoutlier, not a bug. After a stream reset, the sequence
+# numbers (SSN) start again with 0. Every correct SCTP implementation delivers
+# the new message. The condition is not fulfilled and the result is always NOT
+# REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.enable_stream_reset=on

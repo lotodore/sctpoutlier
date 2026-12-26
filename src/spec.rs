@@ -65,7 +65,9 @@ impl FromStr for Stack {
 
     fn from_str(text: &str) -> Result<Self, String> {
         let stack = Self::ALL.into_iter().find(|s| s.to_string() == text);
-        stack.ok_or_else(|| format!("unknown stack `{text}`, expected `usrsctp` or `dcsctp`"))
+        stack.ok_or_else(|| {
+            format!("unknown implementation `{text}`, expected `usrsctp` or `dcsctp`")
+        })
     }
 }
 
@@ -1696,7 +1698,7 @@ mod tests {
             format!("{error:#}")
         };
         let unknown = error(HEADER.replace("dcsctp", "lksctp"));
-        assert!(unknown.contains("unknown stack `lksctp`"));
+        assert!(unknown.contains("unknown implementation `lksctp`"));
         let missing = error(HEADER.replace("testobj dcsctp\n", ""));
         assert!(missing.contains("must end with `testobj usrsctp`"));
     }

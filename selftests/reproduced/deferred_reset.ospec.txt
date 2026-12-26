@@ -3,9 +3,9 @@ test    deferred_reset
 title   A stream reset is performed, a second one is deferred
 testobj dcsctp
 
-# Self test of sctpoutlier, not a bug. An SCTP stack performs a stream reset if it
-# has received everything before, and defers it otherwise. Both conditions are
-# fulfilled and the result is always REPRODUCED.
+# Self test of sctpoutlier, not a bug. An SCTP implementation performs a stream
+# reset if it has received everything before, and defers it otherwise. Both
+# conditions are fulfilled and the result is always REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.enable_stream_reset=on

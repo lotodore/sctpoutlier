@@ -172,7 +172,7 @@ fn cross_check(spec: &Spec, stack: Stack) -> Option<String> {
         format!(
             "The test was made for {made_for}, and the explanations are about {made_for}. This \
              variant runs the same test against {stack} instead, to cross-check it with a \
-             different stack."
+             different implementation."
         )
     })
 }

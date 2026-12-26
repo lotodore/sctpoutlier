@@ -3,9 +3,10 @@ test    skipped_ssn
 title   The sequence number of an abandoned message is reported
 testobj dcsctp
 
-# Self test of sctpoutlier, not a bug. The stack abandons a message and reports its
-# sequence number (SSN) in a FORWARD-TSN. Every correct SCTP stack does this. The
-# condition is not fulfilled and the result is always NOT REPRODUCED.
+# Self test of sctpoutlier, not a bug. The implementation abandons a message and
+# reports its sequence number (SSN) in a FORWARD-TSN. Every correct SCTP
+# implementation does this. The condition is not fulfilled and the result is
+# always NOT REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.nodelay=on

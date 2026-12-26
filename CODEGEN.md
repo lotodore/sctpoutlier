@@ -1,11 +1,11 @@
 # Code generation
 
-`cargo outlier generate <test>` turns `testspecs/<test>.ospec.txt` into the files
-in `generated/testcode/<stack>/<test>/`, for the stack in its header. No AI is
-involved, the same specification always results in the same code.
+`cargo outlier generate <test>` turns `testspecs/<test>.ospec.txt` into the files in
+`generated/testcode/<implementation>/<test>/`, for the implementation in its header. No
+AI is involved, the same specification always results in the same code.
 
-With `--testobj`, `generate` and `build` write the code for a different stack, a
-cross-check. It is in `generated/crosscheck/` and not part of the repository.
+With `--testobj`, `generate` and `build` write the code for a different implementation,
+a cross-check. It is in `generated/crosscheck/` and not part of the repository.
 
 | Source | Task |
 |---|---|
@@ -15,7 +15,7 @@ cross-check. It is in `generated/crosscheck/` and not part of the repository.
 | `src/generator/usrsctp.rs` | `testobject.c` |
 | `src/generator/dcsctp.rs` | `testobject.rs` |
 | `src/generator/base.rs` | reduces the common files to what the test needs |
-| `base/` | templates of the common files: the diagtool, and one directory per stack; also the template of the README |
+| `base/` | templates of the common files: the diagtool, and one directory per implementation; also the template of the README |
 
 [LANGUAGE.md](LANGUAGE.md) describes the language of the specifications. The tests for real
 bugs, with their code, are in
@@ -43,9 +43,9 @@ else, including the number of lines. The rules also apply to the files in `base/
 - Buffer sizes and other numbers are named constants. The code checks explicitly
   that data fits, and never continues with truncated data.
 - No fixed delays, wait for an event.
-- Only local addresses: 127.0.0.1, and 127.0.0.2 or ::1 if the specification says so.
-  No files, no environment variables, no other processes, no dependencies except the
-  stack under test and pthread. No `unsafe` in Rust.
+- Only local addresses: 127.0.0.1, and 127.0.0.2 or ::1 if the specification says so. No
+  files, no environment variables, no other processes, no dependencies except the
+  implementation under test and pthread. No `unsafe` in Rust.
 - The testobject only reports facts, the diagtool decides about the result.
 - The common files of a test only contain what this test uses, see below.
 
@@ -81,8 +81,8 @@ one bug, and it must not change the meaning of existing specifications.
 
 1. Add an `Action` in `src/spec.rs`, with everything that has to be checked. An error
    there is better than misleading code.
-2. Add its code in `diagtool_code()` in `src/generator.rs` or in `testobject_code()`
-   of every stack. One readable line that calls a function in `base/` is ideal.
+2. Add its code in `diagtool_code()` in `src/generator.rs` or in `testobject_code()` of
+   every implementation. One readable line that calls a function in `base/` is ideal.
    Surround lines in `base/` that other tests do not need with marks.
 3. Add the statement to `testdata/everything.ospec.txt` and to the tables in `LANGUAGE.md`.
    If it cannot be combined with the others there, `testdata/abandoned.ospec.txt` is an
@@ -96,22 +96,24 @@ one bug, and it must not change the meaning of existing specifications.
 
 ## Self tests
 
-The specifications in `selftests/` use the same language. The directory is the
-expected result. A self test must have the same result with every correct SCTP stack,
+The specifications in `selftests/` use the same language. The directory is the expected
+result. A self test must have the same result with every correct SCTP implementation,
 and also with the known bugs. Its description says that it is not a bug.
 
 The header says `testobj dcsctp`, so that no C compiler is needed. Only a test that
 dcsctp cannot run, with several paths, says `testobj usrsctp`. The self test uses dcsctp
-unless `--testobj` selects a different stack.
+unless `--testobj` selects a different implementation.
 
-A test is skipped if the stack cannot run it, or if the computer does not have one of its
-addresses. The table and the last line say so. Self tests for two paths therefore use `ipv4,ipv6`.
+A test is skipped if the implementation cannot run it, or if the computer does not have
+one of its addresses. The table and the last line say so. Self tests for two paths
+therefore use `ipv4,ipv6`.
 
-## Adding a stack
+## Adding an implementation
 
 1. Add it to `Stack` in `src/spec.rs`.
-2. Write its common files in `base/<stack>/` and a module in `src/generator/` with
-   `testobject()` and `files()`. Add its case to `src/generator/readme.rs` and
-   its texts to `base/README_test.md`.
+2. Write its common files in `base/<implementation>/` and a module in `src/generator/`
+   with `testobject()` and `files()`. Add its case to `src/generator/readme.rs` and its
+   texts to `base/README_test.md`.
 3. Add how to build it in `build()` in `src/builder.rs`.
-4. `cargo outlier selftest --testobj <stack>` shows whether the testobject works.
+4. `cargo outlier selftest --testobj <implementation>` shows whether the testobject
+   works.
