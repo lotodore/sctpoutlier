@@ -19,11 +19,14 @@ use crate::spec::{Addresses, Stack};
 const TESTSPECS: &str = "testspecs";
 const SPEC_SUFFIX: &str = ".ospec.txt";
 const GENERATED: &str = "generated";
+/// What `tools/build-cppdcsctp.sh` creates.
+const CPPDCSCTP_LIB: &str = "lib/libcppdcsctp.a";
 
 pub struct Options {
     pub usrsctp: Option<PathBuf>,
     /// Source code to use instead of the version in `Cargo.toml`.
     pub dcsctp: Option<PathBuf>,
+    pub cppdcsctp: Option<PathBuf>,
     pub dry_run: bool,
     /// Warnings of the compilers in the code of a test are errors.
     pub deny_warnings: bool,
@@ -284,6 +287,15 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
                     .with_context(|| format!("cannot copy {}", built.display()))?;
             }
         }
+        Stack::Cppdcsctp => {
+            let prefix = find_cppdcsctp(options.cppdcsctp.as_deref())?;
+            println!("cppdcsctp {}", prefix.display());
+            let mut call = cpp_call(&code, &prefix, &testobject);
+            if options.deny_warnings {
+                call.arg("-Werror");
+            }
+            run("c++", &mut call, options.dry_run)?;
+        }
     }
 
     if !options.dry_run {
@@ -420,6 +432,27 @@ fn find_dcsctp(given: &Path) -> Result<PathBuf> {
     dir.with_context(|| format!("cannot find {}", given.display()))
 }
 
+/// There is no usual place for this library. The script is never started from here, because
+/// people should read it first.
+fn find_cppdcsctp(given: Option<&Path>) -> Result<PathBuf> {
+    let prefix = given
+        .map(Path::to_path_buf)
+        .or_else(|| env::var_os("CPPDCSCTP_PREFIX").map(PathBuf::from))
+        .context(
+            "the location of cppdcsctp is missing, pass it with --cppdcsctp <directory>. \
+             This script downloads and builds it: \
+             https://github.com/lotodore/sctpoutlier/blob/main/tools/build-cppdcsctp.sh",
+        )?;
+    for file in ["include/net/dcsctp/public/dcsctp_socket.h", CPPDCSCTP_LIB] {
+        ensure!(
+            prefix.join(file).is_file(),
+            "no {file} in {}, it has to be built with build-cppdcsctp.sh",
+            prefix.display()
+        );
+    }
+    Ok(prefix)
+}
+
 fn rust_call(code: &Path, output: &Path) -> Command {
     let mut rustc = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
     rustc
@@ -440,12 +473,14 @@ fn cargo_call(command: &str, code: &Path, target: &Path) -> Command {
     cargo
 }
 
+/// An option of a C or C++ compiler with a path directly after it.
+fn flag(flag: &str, path: PathBuf) -> OsString {
+    let mut arg = OsString::from(flag);
+    arg.push(path);
+    arg
+}
+
 fn c_call(code: &Path, prefix: &Path, output: &Path) -> Command {
-    let flag = |flag: &str, path: PathBuf| {
-        let mut arg = OsString::from(flag);
-        arg.push(path);
-        arg
-    };
     // Some Linux distributions install 64 bit libraries to `lib64`.
     let lib64 = prefix.join("lib64");
     let has_library = |dir: &Path| {
@@ -465,6 +500,22 @@ fn c_call(code: &Path, prefix: &Path, output: &Path) -> Command {
         .arg(flag("-Wl,-rpath,", lib))
         .args(["-lusrsctp", "-lpthread"]);
     cc
+}
+
+/// `-isystem` hides warnings about the headers of WebRTC, not those about the test.
+fn cpp_call(code: &Path, prefix: &Path, output: &Path) -> Command {
+    let mut cpp = Command::new(env::var_os("CXX").unwrap_or_else(|| "c++".into()));
+    cpp.args(["-std=c++20", "-O2", "-Wall", "-Wextra", "-o"])
+        .arg(output)
+        .args([code.join("testobject.cc"), code.join("testobject_base.cc")])
+        .arg("-isystem")
+        .arg(prefix.join("include"))
+        .arg(flag("-L", prefix.join("lib")))
+        .args(["-lcppdcsctp", "-lpthread"]);
+    if cfg!(target_os = "macos") {
+        cpp.args(["-framework", "CoreFoundation"]);
+    }
+    cpp
 }
 
 fn run(label: &str, command: &mut Command, dry_run: bool) -> Result<()> {
@@ -542,6 +593,7 @@ mod tests {
         let options = Options {
             usrsctp: None,
             dcsctp: None,
+            cppdcsctp: None,
             dry_run: true,
             deny_warnings: false,
         };

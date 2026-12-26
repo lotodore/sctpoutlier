@@ -14,8 +14,10 @@ a cross-check. It is in `generated/crosscheck/` and not part of the repository.
 | `src/generator/readme.rs` | `README.md`, fills in the template `base/README_test.md` |
 | `src/generator/usrsctp.rs` | `testobject.c` |
 | `src/generator/dcsctp.rs` | `testobject.rs` |
+| `src/generator/cppdcsctp.rs` | `testobject.cc` |
 | `src/generator/base.rs` | reduces the common files to what the test needs |
 | `base/` | templates of the common files: the diagtool, and one directory per implementation; also the template of the README |
+| `tools/` | a script for users that downloads and builds cppdcsctp. Nothing calls it |
 
 [LANGUAGE.md](LANGUAGE.md) describes the language of the specifications. The tests for real
 bugs, with their code, are in
@@ -45,7 +47,8 @@ else, including the number of lines. The rules also apply to the files in `base/
 - No fixed delays, wait for an event.
 - Only local addresses: 127.0.0.1, and 127.0.0.2 or ::1 if the specification says so. No
   files, no environment variables, no other processes, no dependencies except the
-  implementation under test and pthread. No `unsafe` in Rust.
+  implementation under test, pthread and the standard library of the language. No `unsafe`
+  in Rust.
 - The testobject only reports facts, the diagtool decides about the result.
 - The common files of a test only contain what this test uses, see below.
 
@@ -88,7 +91,8 @@ one bug, and it must not change the meaning of existing specifications.
    If it cannot be combined with the others there, `testdata/abandoned.ospec.txt` is an
    example of a separate file, for two paths there is `testdata/paths.ospec.txt`.
 4. If it can be tested without a bug, add it to a specification in `selftests/`.
-5. `cargo test`, then `cargo run -- selftest`, and once more with `--testobj usrsctp`.
+5. `cargo test`, then `cargo run -- selftest`, and once more with `--testobj usrsctp` and
+   `--testobj cppdcsctp`.
 6. Read the generated code as if somebody else had posted it.
 7. Install the new version and run `cargo outlier check --all` in
    [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases). It shows whether the
@@ -100,7 +104,7 @@ The specifications in `selftests/` use the same language. The directory is the e
 result. A self test must have the same result with every correct SCTP implementation,
 and also with the known bugs. Its description says that it is not a bug.
 
-The header says `testobj dcsctp`, so that no C compiler is needed. Only a test that
+The header says `testobj dcsctp`, so that no C or C++ compiler is needed. Only a test that
 dcsctp cannot run, with several paths, says `testobj usrsctp`. The self test uses dcsctp
 unless `--testobj` selects a different implementation.
 
@@ -114,6 +118,7 @@ therefore use `ipv4,ipv6`.
 2. Write its common files in `base/<implementation>/` and a module in `src/generator/`
    with `testobject()` and `files()`. Add its case to `src/generator/readme.rs` and its
    texts to `base/README_test.md`.
-3. Add how to build it in `build()` in `src/builder.rs`.
+3. Add how to build it in `build()` in `src/builder.rs`. A library that is not written in
+   Rust is a requirement: the user installs it, `build()` only looks for it.
 4. `cargo outlier selftest --testobj <implementation>` shows whether the testobject
    works.

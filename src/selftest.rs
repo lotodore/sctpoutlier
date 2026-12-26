@@ -32,7 +32,7 @@ pub fn run(stack: Stack, options: &Options) -> Result<ExitCode> {
     let (mut failures, mut skipped) = (0, 0);
     let mut skip = |name: &str, reason: &str| {
         skipped += 1;
-        format!("SKIPPED {stack:<8} {name:<21} {reason}")
+        format!("SKIPPED {stack:<9} {name:<21} {reason}")
     };
     let (tests, unsupported) = all_selftests(stack)?;
     // First the code of all tests, as with `generate --all` and `build --all`.
@@ -52,7 +52,7 @@ pub fn run(stack: Stack, options: &Options) -> Result<ExitCode> {
         let path = test.log_file(&outcome.to_string());
         runner::keep_log(&path, &log)?;
         let mut line = format!(
-            "{:<7} {stack:<8} {:<21} {outcome:<15} expected: {expected}",
+            "{:<7} {stack:<9} {:<21} {outcome:<15} expected: {expected}",
             if passed { "ok" } else { "FAILED" },
             test.name(),
         );

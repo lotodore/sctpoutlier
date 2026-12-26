@@ -40,19 +40,20 @@ check   testobj   no sctp.message of=old     # what this condition means
 - **Names.** The file has the same name as the test. By convention, a test about an
   implementation starts with its name, because numbers are only unique within one
   project: `usrsctp_issue<number>` for an issue, `usrsctp_pr<number>` for a pull
-  request, `usrsctp_<short name>` for anything else, and the same with `dcsctp`.
-  Nothing checks this. `link` is optional and can be any link.
+  request, `usrsctp_<short name>` for anything else, and the same with `dcsctp` and
+  `cppdcsctp`. Nothing checks this. `link` is optional and can be any link.
 - **Steps.** Lines without an empty line or a comment between them form a step. The
   comment directly above a step is copied into the code as its explanation. Write
   it for somebody who does not know SCTP well: what happens and why it is needed.
 - **Description.** The first comment block, followed by an empty line. Say honestly
   if something is an observation and not a confirmed bug.
 - Other comments are only for readers of the specification.
-- **Implementation.** The header ends with `testobj usrsctp` or `testobj dcsctp`: the
-  implementation the test was made for. `--testobj` replaces it when the test is built
-  and run. The explanations are about this implementation. The generator nevertheless
-  creates the code for all implementations. The README and the heads of the code files
-  say that the other ones are only a cross-check.
+- **Implementation.** The header ends with `testobj` and the implementation the test was
+  made for: `usrsctp` (C), `dcsctp` (Rust crate) or `cppdcsctp` (the C++ version of dcsctp
+  in WebRTC). `--testobj` replaces it when the test is built and run. The explanations are
+  about this implementation. The generator nevertheless creates the code for all
+  implementations. The README and the heads of the code files say that the other ones are
+  only a cross-check. What is said about dcsctp below applies to both versions of it.
 - **Actors.** `diagtool` and `testobj` work through their own lines from top to
   bottom, independently of each other. They only wait for each other at a `sync`.
   There is exactly one of each. `testobj2`, `diagtool2` and so on are reserved for

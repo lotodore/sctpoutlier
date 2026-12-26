@@ -3,14 +3,16 @@ Template for the README.md of every generated test.
 
 {title}, {link}, {description}  from the test specification
 {test}                          name of the test
-{stack}                         implementation in the testobject, usrsctp or dcsctp
+{stack}                         implementation in the testobject, usrsctp, dcsctp or
+                                cppdcsctp
 {made_for}                      implementation the test was made for
 
 Text between "if" and "end" only appears if one of the listed cases applies:
 
 link               the specification contains a link
 cross-check        the implementation is not the one the test was made for
-usrsctp, dcsctp    implementation in the testobject
+usrsctp, dcsctp, cppdcsctp
+                   implementation in the testobject
 ipv4               the test uses 127.0.0.1, true for most tests
 two-ipv4           the test uses 127.0.0.1 and 127.0.0.2
 ipv6               the test uses ::1
@@ -71,6 +73,10 @@ implementation. The expected result is NOT REPRODUCED.
   needs dcsctp and the crates listed in `Cargo.lock`. The files listed below contain
   no `unsafe` code, which the compiler checks.
 <!-- end -->
+<!-- if cppdcsctp -->
+- They need nothing except the Rust standard library, the C++ standard library, dcsctp
+  and pthread. The Rust part contains NO `unsafe` code (verified by the compiler).
+<!-- end -->
 
 ## Files
 
@@ -88,6 +94,10 @@ reading with `diagtool.rs`.
 | `testobject.rs` | what the application on top of dcsctp does |
 | `diagtool_base.rs`, `testobject_base.rs` | common code |
 | `Cargo.toml`, `Cargo.lock` | the versions of dcsctp and of the crates it needs, identical in all tests |
+<!-- end -->
+<!-- if cppdcsctp -->
+| `testobject.cc` | what the application on top of dcsctp does |
+| `diagtool_base.rs`, `testobject_base.cc`, `testobject_base.h` | common code |
 <!-- end -->
 
 ## Build and run
@@ -116,6 +126,34 @@ cargo build --release --locked
 ./diagtool                     # in the first terminal
 ./target/release/testobject    # in the second terminal
 ```
+<!-- end -->
+<!-- if cppdcsctp -->
+Requires Rust, git and a C++20 compiler.
+
+The testobject needs dcsctp, the C++ SCTP implementation of WebRTC. There is no package
+to install it. The script
+[build-cppdcsctp.sh](https://github.com/lotodore/sctpoutlier/blob/main/tools/build-cppdcsctp.sh)
+downloads and builds it in a directory of your choice, without root and without the build
+system of WebRTC. This file is all you need from sctpoutlier. Please read it before you
+run it:
+
+```
+curl -fO https://raw.githubusercontent.com/lotodore/sctpoutlier/main/tools/build-cppdcsctp.sh
+sh build-cppdcsctp.sh ~/cppdcsctp
+```
+
+Then build and run the test:
+
+```
+rustc --edition 2024 -O -o diagtool diagtool.rs
+c++ -std=c++20 -O2 -o testobject testobject.cc testobject_base.cc \
+    -isystem ~/cppdcsctp/include -L ~/cppdcsctp/lib -lcppdcsctp -lpthread
+
+./diagtool      # in the first terminal
+./testobject    # in the second terminal
+```
+
+On macOS, add `-framework CoreFoundation` to the `c++` command.
 <!-- end -->
 
 ## Result

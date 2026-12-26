@@ -44,11 +44,14 @@ const RESERVED_NAMES: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stack {
     Usrsctp,
+    /// The Rust implementation.
     Dcsctp,
+    /// The C++ implementation in WebRTC.
+    Cppdcsctp,
 }
 
 impl Stack {
-    pub const ALL: [Self; 2] = [Self::Usrsctp, Self::Dcsctp];
+    pub const ALL: [Self; 3] = [Self::Usrsctp, Self::Dcsctp, Self::Cppdcsctp];
 }
 
 impl fmt::Display for Stack {
@@ -56,6 +59,7 @@ impl fmt::Display for Stack {
         f.pad(match self {
             Self::Usrsctp => "usrsctp",
             Self::Dcsctp => "dcsctp",
+            Self::Cppdcsctp => "cppdcsctp",
         })
     }
 }
@@ -66,7 +70,7 @@ impl FromStr for Stack {
     fn from_str(text: &str) -> Result<Self, String> {
         let stack = Self::ALL.into_iter().find(|s| s.to_string() == text);
         stack.ok_or_else(|| {
-            format!("unknown implementation `{text}`, expected `usrsctp` or `dcsctp`")
+            format!("unknown implementation `{text}`, expected `usrsctp`, `dcsctp` or `cppdcsctp`")
         })
     }
 }
@@ -419,8 +423,9 @@ impl Spec {
         let title = next_header("title").context("line 3: expected `title <text>`")?;
         ensure!(!title.is_empty(), "the title is empty");
         let link = next_header("link");
-        let stack = next_header("testobj")
-            .context("the header must end with `testobj usrsctp` or `testobj dcsctp`")?;
+        let stack = next_header("testobj").context(
+            "the header must end with `testobj usrsctp`, `testobj dcsctp` or `testobj cppdcsctp`",
+        )?;
         let stack = Stack::from_str(stack).map_err(anyhow::Error::msg)?;
 
         let mut description = Paragraphs::new();
@@ -496,8 +501,9 @@ impl Spec {
         self.steps.iter().flat_map(|step| &step.statements)
     }
 
-    /// Whether the test can run with this stack. dcsctp leaves the network to the
-    /// application and does not know any addresses, so it cannot use several paths.
+    /// Whether the test can run with this stack. dcsctp, both in Rust and in C++, leaves the
+    /// network to the application and does not know any addresses, so it cannot use several
+    /// paths.
     pub fn supports(&self, stack: Stack) -> bool {
         stack == Stack::Usrsctp || self.addresses.list().len() == 1
     }
@@ -1693,6 +1699,8 @@ mod tests {
         assert_eq!(parse("").unwrap().stack, Stack::Dcsctp);
         let other = format!("{HEADER}{SETUP}").replace("dcsctp", "usrsctp");
         assert_eq!(Spec::parse(&other).unwrap().stack, Stack::Usrsctp);
+        let other = format!("{HEADER}{SETUP}").replace("dcsctp", "cppdcsctp");
+        assert_eq!(Spec::parse(&other).unwrap().stack, Stack::Cppdcsctp);
         let error = |header: String| {
             let error = Spec::parse(&format!("{header}{SETUP}")).unwrap_err();
             format!("{error:#}")

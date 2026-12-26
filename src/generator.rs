@@ -8,6 +8,7 @@
 //! CODEGEN.md for the rules.
 
 mod base;
+mod cppdcsctp;
 mod dcsctp;
 mod readme;
 mod usrsctp;
@@ -50,6 +51,7 @@ pub fn generate(spec: &Spec, stack: Stack, id: &str) -> Vec<File> {
     files.extend(match stack {
         Stack::Usrsctp => usrsctp::files(spec, id),
         Stack::Dcsctp => dcsctp::files(spec, id),
+        Stack::Cppdcsctp => cppdcsctp::files(spec, id),
     });
     let files = files.into_iter();
     files
@@ -664,8 +666,12 @@ fn rust_duration(duration: Duration) -> String {
 
 /// The comment at the beginning of the testobject.
 fn testobject_header(spec: &Spec, stack: Stack, width: usize) -> Vec<String> {
+    let implementation = match stack {
+        Stack::Cppdcsctp => "dcsctp, the C++ SCTP implementation of WebRTC".to_owned(),
+        _ => stack.to_string(),
+    };
     let mut paragraphs = vec![format!(
-        "This program, the testobject, is a small application on top of {stack}. It reports to \
+        "This program, the testobject, is a small application on top of {implementation}. It reports to \
          the diagtool what the application sees. Start the diagtool first, then this program. \
          The test is explained in diagtool.rs."
     )];
@@ -867,6 +873,7 @@ mod tests {
             for (stack, testobject) in [
                 (Stack::Usrsctp, "testobject.c"),
                 (Stack::Dcsctp, "testobject.rs"),
+                (Stack::Cppdcsctp, "testobject.cc"),
             ] {
                 if !spec.supports(stack) {
                     continue;

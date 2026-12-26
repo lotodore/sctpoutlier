@@ -7,7 +7,7 @@
 //! 2. Functions, constants, macros and imports that nothing uses are removed
 //!    together with their comments. This needs no marks in the files.
 //!
-//! The second step only knows as much about Rust and C as the files in `base` need.
+//! The second step only knows as much about Rust, C and C++ as the files in `base` need.
 //! `cargo test` lets the compiler check that nothing is missing or left over.
 
 use std::collections::BTreeSet;
@@ -109,9 +109,16 @@ fn select_lines<'a>(text: &'a str, spec: &Spec) -> Vec<&'a str> {
 
 /// Something that can be removed, with the comment above it.
 struct Item {
-    /// The name as it appears in `names_in`.
-    name: String,
+    /// The name as it appears in `names_in`. A method in C++ has two forms, because it can
+    /// be called with or without an object.
+    names: Vec<String>,
     lines: Range<usize>,
+}
+
+impl Item {
+    fn is_used(&self, used: &BTreeSet<String>) -> bool {
+        self.names.iter().any(|name| used.contains(name))
+    }
 }
 
 /// Returns the base file of a Rust program that contains `main` in another file.
@@ -127,6 +134,17 @@ pub fn rust(base: &str, spec: &Spec, main: &str) -> String {
 pub fn c(base: &str, header: &str, spec: &Spec, main: &str) -> [String; 2] {
     let files = [base, header].map(|text| select_lines(text, spec));
     let items = [c_items(&files[0]), c_declarations(&files[1])];
+    reduce(&files, &items, main)
+}
+
+/// The same as `c` for C++.
+pub fn cpp(base: &str, header: &str, spec: &Spec, main: &str) -> [String; 2] {
+    let files = [base, header].map(|text| select_lines(text, spec));
+    let items = [cpp_items(&files[0]), cpp_declarations(&files[1])];
+    reduce(&files, &items, main)
+}
+
+fn reduce(files: &[Vec<&str>; 2], items: &[Vec<Item>; 2], main: &str) -> [String; 2] {
     let used = used_names(&[(&files[0], &items[0]), (&files[1], &items[1])], main);
     [0, 1].map(|i| tidy(&remove_unused(&files[i], &items[i], &used)))
 }
@@ -158,7 +176,7 @@ fn rust_items(lines: &[&str]) -> Vec<Item> {
         };
         let first = start_of_comment(lines, start, |line| line.starts_with("///"));
         items.push(Item {
-            name,
+            names: vec![name],
             lines: first..end + 1,
         });
     }
@@ -171,7 +189,7 @@ fn c_items(lines: &[&str]) -> Vec<Item> {
     for (start, line) in lines.iter().enumerate() {
         if let Some(name) = c_macro(line) {
             items.push(Item {
-                name,
+                names: vec![name],
                 lines: start..start + 1,
             });
         } else if lines.get(start + 1) == Some(&"{") {
@@ -179,7 +197,7 @@ fn c_items(lines: &[&str]) -> Vec<Item> {
             let is_comment = |line: &str| line.starts_with("/*") || line.starts_with(" *");
             let first = start_of_comment(lines, start, is_comment);
             items.push(Item {
-                name: c_function(line),
+                names: vec![c_function(line)],
                 lines: first..end + 1,
             });
         }
@@ -193,12 +211,57 @@ fn c_declarations(lines: &[&str]) -> Vec<Item> {
     for (index, line) in lines.iter().enumerate() {
         if line.ends_with(");") && !line.starts_with([' ', '\t']) {
             items.push(Item {
-                name: c_function(line),
+                names: vec![c_function(line)],
                 lines: index..index + 1,
             });
         }
     }
     items
+}
+
+/// Finds the functions, methods and constants of a C++ file.
+fn cpp_items(lines: &[&str]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (start, line) in lines.iter().enumerate() {
+        if let Some((declaration, _)) = line.split_once(" = ")
+            && line.starts_with("constexpr ")
+        {
+            items.push(Item {
+                names: vec![c_function(declaration)],
+                lines: start..start + 1,
+            });
+        } else if line.ends_with(") {") && !line.starts_with(' ') {
+            let end = end_of_block(lines, start, "}");
+            let first = start_of_comment(lines, start, |line| line.starts_with("//"));
+            items.push(Item {
+                names: cpp_function(line),
+                lines: first..end + 1,
+            });
+        }
+    }
+    items
+}
+
+/// Finds the declarations of functions and methods in a C++ header. dcsctp calls the
+/// methods with `override`, so they are not items.
+fn cpp_declarations(lines: &[&str]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.ends_with(");") {
+            items.push(Item {
+                names: cpp_function(line),
+                lines: index..index + 1,
+            });
+        }
+    }
+    items
+}
+
+/// The names of a function, without its class. A destructor has the name of its class.
+fn cpp_function(line: &str) -> Vec<String> {
+    let name = c_function(line);
+    let name = name.rsplit([':', '~']).next().unwrap_or_default();
+    vec![name.to_owned(), format!(".{name}")]
 }
 
 fn c_macro(line: &str) -> Option<String> {
@@ -244,7 +307,7 @@ fn used_names(files: &[(&[&str], &[Item])], main: &str) -> BTreeSet<String> {
     while changed {
         let (new, unused): (Vec<_>, Vec<_>) = remaining
             .into_iter()
-            .partition(|(_, item)| used.contains(&item.name));
+            .partition(|(_, item)| item.is_used(&used));
         for (lines, item) in &new {
             used.extend(names_in(lines[item.lines.clone()].iter().copied()));
         }
@@ -291,7 +354,7 @@ fn is_outside_of_text(line: &str, index: usize) -> bool {
     (quotes("\"") - quotes("\\\"")).is_multiple_of(2)
 }
 
-/// Removes a comment from a line of Rust or C.
+/// Removes a comment from a line of Rust, C or C++.
 pub fn without_comment(line: &str) -> &str {
     if line.starts_with(" *") {
         return ""; // inside of a C comment
@@ -306,7 +369,7 @@ pub fn without_comment(line: &str) -> &str {
 
 /// Removes the unused items, and headings that have nothing below them any more.
 fn remove_unused<'a>(lines: &[&'a str], items: &[Item], used: &BTreeSet<String>) -> Vec<&'a str> {
-    let unused: Vec<_> = items.iter().filter(|i| !used.contains(&i.name)).collect();
+    let unused: Vec<_> = items.iter().filter(|i| !i.is_used(used)).collect();
     let is_unused = |index: usize| unused.iter().any(|item| item.lines.contains(&index));
     let mut result = Vec::new();
     let mut paragraph = Vec::new();
@@ -608,5 +671,67 @@ struct thing *third(int number);
             header,
             "#ifndef BASE_H\n#define BASE_H\n\n/* Numbers */\nint first(void);\n\n#endif\n"
         );
+    }
+
+    #[test]
+    fn removes_unused_cpp_code() {
+        let base = "\
+// License
+#include \"base.h\"
+
+// Sizes.
+constexpr int SMALL = 1;  // less than LARGE
+constexpr int LARGE = 2;
+
+// Used by first().
+static int second() {
+  return SMALL;
+}
+
+// Tells that the program ends.
+Thing::~Thing() {
+  second();
+}
+
+// Used by the test.
+int Thing::first(int number) {
+  return second();
+}
+
+// Not used.
+int Thing::third() {
+  return LARGE;
+}
+
+// Called by the library.
+void Thing::OnEvent(int number) {
+  second();
+}
+";
+        let header = "\
+class Thing : private Callbacks {
+ public:
+  ~Thing() override;
+
+  // Numbers
+  int first(int number);
+
+  // Things
+  int third();
+
+ private:
+  void OnEvent(int number) override;
+};
+";
+        let main = "int main() {\n  Thing thing;\n  thing.first(1);\n}\n";
+        let [base, header] = cpp(base, header, &spec(), main);
+        assert!(base.contains("SMALL = 1") && base.contains("static int second"));
+        assert!(base.contains("Thing::first") && base.contains("Thing::~Thing"));
+        assert!(!base.contains("LARGE = 2") && !base.contains("third"));
+        assert!(!base.contains("Not used"));
+        assert!(header.contains("~Thing()") && header.contains("first"));
+        assert!(header.contains("OnEvent") && !header.contains("Things"));
+        // The library calls it, although nothing in the program does.
+        assert!(base.contains("Thing::OnEvent"));
     }
 }

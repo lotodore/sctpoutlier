@@ -35,6 +35,7 @@ Usage: cargo outlier <command>
         --usrsctp <prefix>      location of usrsctp
         --dcsctp <directory>    source code of dcsctp to use instead of the version
                                 from crates.io
+        --cppdcsctp <directory> location of cppdcsctp, see tools/build-cppdcsctp.sh
         --dry-run               only print the commands
   run <test>... | --all         run a test that has been built
         --repeat <n>            number of runs, default 1
@@ -44,13 +45,17 @@ Usage: cargo outlier <command>
                                 the cross-checks
   gist <test>                   collect the files to publish, without uploading them
   selftest                      check sctpoutlier itself, in its own directory. Uses
-                                dcsctp, which needs no C compiler, or --testobj usrsctp
+                                dcsctp, which needs no C or C++ compiler, or the
+                                implementation selected with --testobj
         --usrsctp <prefix>      location of usrsctp
         --dcsctp <directory>    source code of dcsctp
+        --cppdcsctp <directory> location of cppdcsctp
 
-  --testobj usrsctp|dcsctp      implementation in the testobject. Without this option,
-                                generate, build, run and gist use the one in the header
-                                of the specification
+  --testobj usrsctp|dcsctp|cppdcsctp
+                                implementation in the testobject. dcsctp is written in
+                                Rust, cppdcsctp is the C++ implementation of WebRTC.
+                                Without this option, generate, build, run and gist use
+                                the one in the header of the specification
 
 Exit codes: 0 expectation met, 1 expectation not met, 2 error";
 
@@ -106,6 +111,7 @@ fn execute() -> Result<ExitCode> {
     let mut options = builder::Options {
         usrsctp: None,
         dcsctp: None,
+        cppdcsctp: None,
         dry_run: false,
         deny_warnings: false,
     };
@@ -124,6 +130,7 @@ fn execute() -> Result<ExitCode> {
             Long("dry-run") => options.dry_run = true,
             Long("usrsctp") => options.usrsctp = Some(PathBuf::from(args.value()?)),
             Long("dcsctp") => options.dcsctp = Some(PathBuf::from(args.value()?)),
+            Long("cppdcsctp") => options.cppdcsctp = Some(PathBuf::from(args.value()?)),
             Long("testobj") => stack = Some(args.value()?.parse::<Stack>()?),
             Long("repeat") => repeat = args.value()?.parse()?,
             Long("expect") => expect = args.value()?.parse()?,
@@ -200,11 +207,15 @@ fn execute() -> Result<ExitCode> {
         }
         Some("selftest") => {
             ensure!(names.is_empty(), "selftest runs all tests\n\n{USAGE}");
-            // The self test only needs a C compiler if a stack in C is selected.
+            // The self test only needs a C or C++ compiler if such a stack is selected.
             let stack = stack.unwrap_or(Stack::Dcsctp);
             ensure!(
                 stack == Stack::Usrsctp || options.usrsctp.is_none(),
                 "selftest only uses --usrsctp together with --testobj usrsctp"
+            );
+            ensure!(
+                stack == Stack::Cppdcsctp || options.cppdcsctp.is_none(),
+                "selftest only uses --cppdcsctp together with --testobj cppdcsctp"
             );
             options.deny_warnings = true;
             return selftest::run(stack, &options);

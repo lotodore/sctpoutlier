@@ -53,6 +53,7 @@ fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
         "cross-check" => stack != spec.stack,
         "usrsctp" => stack == Stack::Usrsctp,
         "dcsctp" => stack == Stack::Dcsctp,
+        "cppdcsctp" => stack == Stack::Cppdcsctp,
         "ipv4" => spec.addresses == Addresses::Ipv4,
         "two-ipv4" => spec.addresses == Addresses::TwoIpv4,
         "ipv6" => spec.addresses == Addresses::Ipv6,
