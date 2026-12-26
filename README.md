@@ -87,7 +87,8 @@ belongs to the specifications. `cargo outlier gist <test>` copies the files of a
 There is no package of the C++ version of dcsctp, so it has to be built first. The script
 [build-cppdcsctp.sh](tools/build-cppdcsctp.sh) does this on Linux and macOS. It needs git
 and a C++20 compiler, but no other file of this repository, so there is no need to clone
-it. Please read the script before you run it. sctpoutlier never does that for you.
+it. Please read the script before you run it. sctpoutlier does not run this script
+automatically.
 
 ```
 curl -fO https://raw.githubusercontent.com/lotodore/sctpoutlier/main/tools/build-cppdcsctp.sh
