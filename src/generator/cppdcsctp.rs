@@ -3,7 +3,7 @@
 //! The testobject based on the C++ implementation of dcsctp in WebRTC.
 
 use super::{LINE_WIDTH, base, comment, prefixed, testobject_blocks, testobject_header};
-use crate::spec::{Action, Size, Spec, Stack, Time};
+use crate::spec::{Action, Limit, Size, Spec, Stack, Time};
 
 /// Reduced to what a test needs, see `base`.
 const BASE: &str = include_str!("../../base/cppdcsctp/testobject_base.cc");
@@ -140,10 +140,21 @@ fn testobject_code(action: &Action, parts: &mut CppParts) -> Vec<String> {
             sid,
             count,
             each_acknowledged,
-            max_rtx,
+            limit,
         } => {
-            let call = match max_rtx {
-                Some(times) => format!("send_unreliable_message({sid}, \"{name}\", {times})"),
+            let call = match limit {
+                Some(Limit::Retransmissions(times)) => {
+                    format!("send_unreliable_message({sid}, \"{name}\", {times})")
+                }
+                Some(Limit::Lifetime(time)) => {
+                    let constant = format!("{}_LIFETIME", name.to_uppercase());
+                    let call = format!("send_expiring_message({sid}, \"{name}\", {constant})");
+                    let meaning = "In milliseconds, then the message is abandoned.";
+                    parts
+                        .constants
+                        .push(("int", constant, cpp_time(*time), meaning));
+                    call
+                }
                 None => format!("send_message({sid}, \"{name}\")"),
             };
             let send = format!("check(testobject.{call}, \"cannot send\");");

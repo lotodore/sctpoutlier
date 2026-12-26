@@ -30,5 +30,6 @@ check   diagtool  no sctp.data of=other before sctp.heartbeat path=2            
 wait    diagtool  sctp.data of=abcdefghijklmnopqrs2
 check   diagtool  no sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat          # the message was not retransmitted on any path
 check   diagtool  no sctp.data rtx of=answer before sctp.heartbeat path=1                 # the message was not retransmitted
+check   diagtool  sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1      # the message was retransmitted
 
 close   diagtool  sctp.shutdown

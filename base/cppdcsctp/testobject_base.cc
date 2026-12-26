@@ -192,6 +192,19 @@ bool Testobject::send_unreliable_message(uint16_t sid, const std::string& text, 
   return send_text(sid, text, options);
 }
 
+// Sends a text as one message with a limited lifetime. When this time has passed,
+// dcsctp abandons the message instead of retransmitting it (partial reliability,
+// RFC 3758). Returns false if sending was not possible.
+bool Testobject::send_expiring_message(uint16_t sid, const std::string& text, int milliseconds) {
+  dcsctp::SendOptions options;
+  options.lifetime = dcsctp::DurationMs(milliseconds);
+//# if abandoned
+  // Any number. Without it, dcsctp does not report the abandonment.
+  options.lifecycle_id = dcsctp::LifecycleId(1);
+//# end
+  return send_text(sid, text, options);
+}
+
 // Hands a text to dcsctp as one message.
 bool Testobject::send_text(uint16_t sid, const std::string& text, dcsctp::SendOptions options) {
   const std::vector<uint8_t> payload(text.begin(), text.end());

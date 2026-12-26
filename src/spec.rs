@@ -30,7 +30,7 @@ const MAX_RESET_STREAMS: usize = 4;
 /// The same applies to messages that are dropped.
 const MAX_DROPPED_MESSAGES: usize = 2;
 const MISSING_ROLE: &str = "`setup testobj role=server` is missing";
-const SEND_AFTER_ABANDONMENT: &str = "`wait testobj sctp.send_failed` needs a `send testobj sctp.message` without `count` and `max_rtx` directly below it";
+const SEND_AFTER_ABANDONMENT: &str = "`wait testobj sctp.send_failed` needs a `send testobj sctp.message` without `count`, `max_rtx` and `max_lifetime` directly below it";
 /// Names that already have a meaning in the generated Rust code.
 const RESERVED_NAMES: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
@@ -250,8 +250,8 @@ pub enum Action {
         sid: u16,
         count: Option<u32>,
         each_acknowledged: bool,
-        /// How often a message is retransmitted before it is abandoned.
-        max_rtx: Option<u16>,
+        /// `None` if the messages are never abandoned.
+        limit: Option<Limit>,
     },
     Flood {
         name: String,
@@ -284,6 +284,11 @@ pub enum Action {
         name: String,
         path: Option<usize>,
     },
+    /// The opposite: the message is retransmitted before these HEARTBEATs.
+    CheckRetransmitted {
+        name: String,
+        path: Option<usize>,
+    },
     CheckUnacknowledged,
     /// The FORWARD-TSN that skips the message does not contain its SSN.
     CheckSkippedSsn(String),
@@ -296,6 +301,15 @@ pub enum Action {
 pub enum Extension {
     Reconfig,
     ForwardTsn,
+}
+
+/// When a message is abandoned (partial reliability).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Limit {
+    /// Instead of being retransmitted more often than this.
+    Retransmissions(u16),
+    /// When this time has passed since the application sent it.
+    Lifetime(Time),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -350,6 +364,7 @@ impl Action {
                 | Self::CheckNotDelivered(_)
                 | Self::CheckNotSent { .. }
                 | Self::CheckNotRetransmitted { .. }
+                | Self::CheckRetransmitted { .. }
                 | Self::CheckUnacknowledged
                 | Self::CheckSkippedSsn(_)
                 | Self::CheckCrash(_)
@@ -698,6 +713,8 @@ struct State {
     open_sync: Option<String>,
     /// Options of the testobject that are already set.
     options: HashSet<String>,
+    /// Retransmission timeout of the testobject, 0 if it is not set.
+    rto: Duration,
     /// Number of streams, `None` before `setup diagtool sctp.init`.
     streams: Option<u16>,
     /// Extensions the diagtool announces.
@@ -711,7 +728,8 @@ struct State {
     sack_changed: bool,
     /// Messages of the testobject that are dropped. They are sent later.
     dropped: Vec<String>,
-    /// Names of the messages with `max_rtx`, and how many of them are sent.
+    /// Names of the messages with `max_rtx` or `max_lifetime`, and how many of them
+    /// are sent.
     unreliable: Vec<(String, u32)>,
     /// Name of the message whose SSN in the FORWARD-TSN is checked.
     skipped: Option<String>,
@@ -819,7 +837,7 @@ impl State {
                 action,
                 Action::Send {
                     count: None,
-                    max_rtx: None,
+                    limit: None,
                     ..
                 }
             );
@@ -854,7 +872,7 @@ impl State {
         if let Some(name) = &self.skipped {
             ensure!(
                 self.unreliable == [(name.clone(), 1)],
-                "`check diagtool sctp.forward_tsn of={name}` needs exactly one message with `max_rtx`, `{name}`"
+                "`check diagtool sctp.forward_tsn of={name}` needs exactly one message with `max_rtx` or `max_lifetime`, `{name}`"
             );
         }
         Ok(())
@@ -884,7 +902,10 @@ impl State {
                 ensure!(*value == "server", "`role` can only be `server`");
                 Action::BeServer
             }
-            "sctp.rto" => Action::SetRto(duration(key, value)?),
+            "sctp.rto" => {
+                self.rto = duration(key, value)?;
+                Action::SetRto(self.rto)
+            }
             "sctp.heartbeat" => Action::SetHeartbeat(self.time(key, value)?),
             "sctp.sndbuf" => Action::SetSendBuffer(size(key, value)?),
             "sctp.addrs" => {
@@ -1164,17 +1185,7 @@ impl State {
                 self.testobject_is_free()?;
                 let name = self.new_name(&mut args)?;
                 let sid = self.stream(args.required("sid")?)?;
-                let max_rtx = match args.optional("max_rtx")? {
-                    Some(times) => Some(number("max_rtx", times)?),
-                    None => None,
-                };
-                if max_rtx.is_some() {
-                    // Without this extension, no message can be abandoned.
-                    ensure!(
-                        self.extensions.contains(&Extension::ForwardTsn),
-                        "`max_rtx` needs `ext=forward_tsn` at `setup diagtool sctp.init`"
-                    );
-                }
+                let limit = self.limit(&mut args)?;
                 let count = match args.optional("count")? {
                     Some(count) => Some(number("count", count)?),
                     None => None,
@@ -1189,7 +1200,7 @@ impl State {
                     "`each` needs `count`"
                 );
                 self.receives |= each_acknowledged;
-                if max_rtx.is_some() {
+                if limit.is_some() {
                     self.unreliable.push((name.clone(), count.unwrap_or(1)));
                 }
                 self.define(&name, Named::Message { received: false });
@@ -1198,7 +1209,7 @@ impl State {
                     sid,
                     count,
                     each_acknowledged,
-                    max_rtx,
+                    limit,
                 }
             }
             ("flood", "sctp.message") => {
@@ -1226,7 +1237,7 @@ impl State {
                 self.testobject_is_free()?;
                 ensure!(
                     !self.unreliable.is_empty(),
-                    "`wait testobj sctp.send_failed` needs a message with `max_rtx` above it"
+                    "`wait testobj sctp.send_failed` needs a message with `max_rtx` or `max_lifetime` above it"
                 );
                 ensure!(
                     !self.receives,
@@ -1256,6 +1267,42 @@ impl State {
         };
         args.finish()?;
         Ok(action)
+    }
+
+    /// Takes `max_rtx` or `max_lifetime`.
+    fn limit(&self, args: &mut Args) -> Result<Option<Limit>> {
+        let (key, limit) = match (args.optional("max_rtx")?, args.optional("max_lifetime")?) {
+            (None, None) => return Ok(None),
+            (Some(times), None) => {
+                let times = number("max_rtx", times)?;
+                ("max_rtx", Limit::Retransmissions(times))
+            }
+            (None, Some(time)) => ("max_lifetime", Limit::Lifetime(self.lifetime(time)?)),
+            // usrsctp only accepts one of them per message.
+            _ => bail!("`max_rtx` and `max_lifetime` cannot be combined"),
+        };
+        // Without this extension, no message can be abandoned.
+        ensure!(
+            self.extensions.contains(&Extension::ForwardTsn),
+            "`{key}` needs `ext=forward_tsn` at `setup diagtool sctp.init`"
+        );
+        Ok(Some(limit))
+    }
+
+    /// The value of `max_lifetime`. usrsctp and cppdcsctp count whole milliseconds, so
+    /// a shorter time would become 0.
+    fn lifetime(&self, value: &str) -> Result<Time> {
+        let time = self.time("max_lifetime", value)?;
+        let duration = match time {
+            Time::Fixed(duration) => duration,
+            Time::RtoMultipliedBy(factor) => self.rto.saturating_mul(factor),
+            Time::RtoDividedBy(divisor) => self.rto / divisor,
+        };
+        ensure!(
+            duration.as_millis() > 0 && duration.as_secs() < 3600,
+            "`max_lifetime` must be at least 1ms and less than one hour"
+        );
+        Ok(time)
     }
 
     /// The names in `drop diagtool sctp.data of=…`. They are defined further down,
@@ -1289,40 +1336,15 @@ impl State {
     fn check_diagtool(&mut self, items: &[Item]) -> Result<Action> {
         // check diagtool no sctp.data rtx of=last before sctp.heartbeat
         if let [Item::Word("no"), rest @ ..] = items {
-            let mut args = Args::new(rest)?;
+            let args = Args::new(rest)?;
             ensure!(args.command == "sctp.data", "expected `no sctp.data`");
-            let name = self.message(args.required("of")?)?;
-            ensure!(
-                args.word_pair("before") == Some("sctp.heartbeat"),
-                "`no sctp.data` needs `before sctp.heartbeat`"
-            );
-            ensure!(
-                self.options.contains("sctp.heartbeat"),
-                "`before sctp.heartbeat` needs `setup testobj sctp.heartbeat`"
-            );
-            let path = args.optional("path")?;
-            let path = path.map(|path| self.path(path)).transpose()?;
-            if let Some(path) = path {
-                self.need_path(path)?;
-            }
-            let action = if args.word("rtx") {
-                ensure!(
-                    self.names[&name] == Named::Message { received: true },
-                    "`wait diagtool sctp.data of={name}` must be above this check"
-                );
-                Action::CheckNotRetransmitted { name, path }
-            } else {
-                // An earlier HEARTBEAT would say nothing about this message.
-                ensure!(
-                    self.after_sync,
-                    "this check needs a `sync` directly above it, so that the time is defined"
-                );
-                Action::CheckNotSent { name, path }
-            };
-            args.finish()?;
-            return Ok(action);
+            return self.check_before_heartbeat(args, false);
         }
         let mut args = Args::new(items)?;
+        // check diagtool sctp.data rtx of=limited before sctp.heartbeat
+        if args.command == "sctp.data" {
+            return self.check_before_heartbeat(args, true);
+        }
         // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
         if args.command == "sctp.forward_tsn" {
             let name = self.message(args.required("of")?)?;
@@ -1340,7 +1362,7 @@ impl State {
         // check diagtool sctp.reconfig_resp req=reset2.seq result=performed
         ensure!(
             args.command == "sctp.reconfig_resp",
-            "expected `no sctp.data`, `sctp.forward_tsn` or `sctp.reconfig_resp`"
+            "expected `no sctp.data`, `sctp.data rtx`, `sctp.forward_tsn` or `sctp.reconfig_resp`"
         );
         let reset = self.reset_reference(args.required("req")?)?;
         ensure!(
@@ -1350,6 +1372,48 @@ impl State {
         let expected = reset_result(args.required("result")?)?;
         args.finish()?;
         Ok(Action::CheckResetResult { reset, expected })
+    }
+
+    /// What comes first, a message or a HEARTBEAT. `expected` says whether the
+    /// condition is true if it is the message.
+    fn check_before_heartbeat(&self, mut args: Args, expected: bool) -> Result<Action> {
+        let name = self.message(args.required("of")?)?;
+        ensure!(
+            args.word_pair("before") == Some("sctp.heartbeat"),
+            "this check needs `before sctp.heartbeat`"
+        );
+        ensure!(
+            self.options.contains("sctp.heartbeat"),
+            "`before sctp.heartbeat` needs `setup testobj sctp.heartbeat`"
+        );
+        let path = args.optional("path")?;
+        let path = path.map(|path| self.path(path)).transpose()?;
+        if let Some(path) = path {
+            self.need_path(path)?;
+        }
+        let action = if args.word("rtx") {
+            ensure!(
+                self.names[&name] == Named::Message { received: true },
+                "`wait diagtool sctp.data of={name}` must be above this check"
+            );
+            match expected {
+                true => Action::CheckRetransmitted { name, path },
+                false => Action::CheckNotRetransmitted { name, path },
+            }
+        } else {
+            ensure!(
+                !expected,
+                "`check diagtool sctp.data` needs `rtx`. If the message has to arrive, use `wait diagtool sctp.data of={name}`"
+            );
+            // An earlier HEARTBEAT would say nothing about this message.
+            ensure!(
+                self.after_sync,
+                "this check needs a `sync` directly above it, so that the time is defined"
+            );
+            Action::CheckNotSent { name, path }
+        };
+        args.finish()?;
+        Ok(action)
     }
 
     /// A condition about what the application or the stack reports.
@@ -1997,6 +2061,7 @@ mod tests {
             "check diagtool sctp.reconfig_resp req=r.seq result = in_progress # x",
             "check testobj sctp.status unack>=1 # x",
             "check diagtool no sctp.data rtx of=m before sctp.heartbeat # x",
+            "check diagtool sctp.data rtx of=m before sctp.heartbeat # x",
             "check diagtool no sctp.data of=m before sctp.heartbeat # x",
             "wait testobj sctp.message of=a or sctp.ended\ncheck testobj no sctp.message of=a # x",
             "send diagtool sctp.data sid=0 as b\nwait testobj sctp.message of=b\n\
@@ -2013,6 +2078,18 @@ mod tests {
                 .contains("is not the number of a stream reset")
         );
         assert!(error("check diagtool no sctp.data of=m # x").contains("needs `before"));
+        assert!(error("check diagtool sctp.data rtx of=m # x").contains("needs `before"));
+        assert!(
+            error("check diagtool sctp.data of=m before sctp.heartbeat # x")
+                .contains("needs `rtx`")
+        );
+        assert!(
+            error(
+                "send testobj sctp.message sid=0 as n\n\
+                   check diagtool sctp.data rtx of=n before sctp.heartbeat # x"
+            )
+            .contains("`wait diagtool sctp.data of=n` must be above")
+        );
         assert!(
             error("check diagtool no sctp.data of=a before sctp.heartbeat # x")
                 .contains("not a message of the testobject")
@@ -2051,7 +2128,7 @@ mod tests {
         parse(&format!("{send}{wait}{substitute}{crash}")).unwrap();
 
         assert!(super::tests::error(send).contains("needs `ext=forward_tsn`"));
-        assert!(error(wait).contains("needs a message with `max_rtx` above"));
+        assert!(error(wait).contains("`max_rtx` or `max_lifetime` above"));
         for below in [
             "",
             "sync s\n",
@@ -2059,6 +2136,7 @@ mod tests {
             wait,
             &substitute.replace("as b", "count=2 as b"),
             &substitute.replace("as b", "max_rtx=0 as b"),
+            &substitute.replace("as b", "max_lifetime=1s as b"),
         ] {
             assert!(error(&format!("{send}{wait}{below}")).contains("directly below it"));
         }
@@ -2077,6 +2155,42 @@ mod tests {
         let early = format!("{send}{}sync s", crash.replace("of=b", "of=a"));
         assert!(error(&early).contains("must be the last"));
         assert!(error(crash).contains("`b` is not a message of the testobject"));
+    }
+
+    #[test]
+    fn checks_the_lifetime_of_a_message() {
+        let parse = |lifetime: &str| {
+            let setup = SETUP.replace("ext=reconfig", "ext=forward_tsn");
+            let send = format!("send testobj sctp.message sid=0 max_lifetime={lifetime} as a\n");
+            let wait = "wait testobj sctp.send_failed\nsend testobj sctp.message sid=0 as b\n";
+            Spec::parse(&format!("{HEADER}{setup}{send}{wait}"))
+        };
+        for (text, time) in [
+            ("5ms", Time::Fixed(Duration::from_millis(5))),
+            ("2*sctp.rto", Time::RtoMultipliedBy(2)),
+            // The RTO is 20 ms.
+            ("sctp.rto/20", Time::RtoDividedBy(20)),
+        ] {
+            let spec = parse(text).unwrap();
+            let expected = Some(Limit::Lifetime(time));
+            assert!(
+                spec.statements()
+                    .any(|s| matches!(&s.action, Action::Send { limit, .. } if *limit == expected))
+            );
+        }
+        let error = |lifetime: &str| format!("{:#}", parse(lifetime).unwrap_err());
+        for wrong in [
+            "0ms",
+            "sctp.rto/21",
+            "180000*sctp.rto",
+            "4294967295*sctp.rto",
+        ] {
+            assert!(error(wrong).contains("at least 1ms and less than one hour"));
+        }
+        assert!(error("3").contains("must be a duration"));
+        assert!(error("5ms max_rtx=1").contains("cannot be combined"));
+        let send = "send testobj sctp.message sid=0 max_lifetime=5ms as a\n";
+        assert!(super::tests::error(send).contains("`max_lifetime` needs `ext=forward_tsn`"));
     }
 
     #[test]
@@ -2103,6 +2217,10 @@ mod tests {
             format!("{}{check}", send.replace("max_rtx=0 ", "")),
             format!("{}{check}", send.replace("max_rtx=0", "max_rtx=0 count=2")),
             format!("{send}{check}{}", send.replace("as a", "as b")),
+            format!(
+                "{send}{check}{}",
+                send.replace("max_rtx=0 as a", "max_lifetime=1s as b")
+            ),
         ] {
             assert!(error(&body).contains("needs exactly one message with `max_rtx`"));
         }

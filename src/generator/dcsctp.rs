@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::{
     LINE_WIDTH, base, comment, prefixed, rust_duration, testobject_blocks, testobject_header,
 };
-use crate::spec::{Action, Size, Spec, Stack, Time};
+use crate::spec::{Action, Limit, Size, Spec, Stack, Time};
 
 /// Reduced to what a test needs, see `base`.
 const BASE: &str = include_str!("../../base/dcsctp/testobject_base.rs");
@@ -145,12 +145,7 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
         }
         Action::SetHeartbeat(time) => {
             parts.duration = true;
-            let time = match time {
-                Time::Fixed(duration) => rust_duration(*duration),
-                Time::RtoMultipliedBy(factor) => format!("{factor} * RTO"),
-                Time::RtoDividedBy(divisor) => format!("RTO / {divisor}"),
-            };
-            format!("options.heartbeat_interval = {time};")
+            format!("options.heartbeat_interval = {};", rust_time(*time))
         }
         Action::SetSendBuffer(size) => {
             let name = "SEND_BUFFER_SIZE".to_owned();
@@ -168,11 +163,16 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
             sid,
             count,
             each_acknowledged,
-            max_rtx,
+            limit,
         } => {
-            let send = match max_rtx {
-                Some(times) => {
+            let send = match limit {
+                Some(Limit::Retransmissions(times)) => {
                     format!("testobject.send_unreliable_message({sid}, \"{name}\", {times})?;")
+                }
+                Some(Limit::Lifetime(time)) => {
+                    parts.duration = true;
+                    let time = rust_time(*time);
+                    format!("testobject.send_expiring_message({sid}, \"{name}\", {time})?;")
                 }
                 None => format!("testobject.send_message({sid}, \"{name}\")?;"),
             };
@@ -212,6 +212,14 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
         _ => return Vec::new(),
     };
     vec![line]
+}
+
+fn rust_time(time: Time) -> String {
+    match time {
+        Time::Fixed(duration) => rust_duration(duration),
+        Time::RtoMultipliedBy(factor) => format!("{factor} * RTO"),
+        Time::RtoDividedBy(divisor) => format!("RTO / {divisor}"),
+    }
 }
 
 fn rust_size(size: Size) -> String {

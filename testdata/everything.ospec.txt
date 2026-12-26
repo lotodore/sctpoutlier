@@ -43,6 +43,8 @@ send    testobj   sctp.message sid=0 count=3 each=sctp.dry as several_messages_0
 send    testobj   sctp.message sid=0 as single_message_00001
 send    testobj   sctp.message sid=0 max_rtx=65535 as unreliable_message01
 send    testobj   sctp.message sid=0 count=3 max_rtx=65535 as unreliable_message02
+send    testobj   sctp.message sid=0 max_lifetime=sctp.rto/2 as expiring_message_001
+send    testobj   sctp.message sid=0 count=3 max_lifetime=1500ms as expiring_message_002
 wait    diagtool  sctp.data of=single_message_00001
 wait    diagtool  sctp.data of=several_messages_001
 
@@ -51,6 +53,7 @@ wait    diagtool  sctp.data of=several_messages_001
 sync    everything_sent
 check   diagtool  no sctp.data of=several_messages_002 before sctp.heartbeat                       # the message was not sent
 check   diagtool  no sctp.data rtx of=single_message_00001 before sctp.heartbeat                   # the message was not retransmitted
+check   diagtool  sctp.data rtx of=single_message_00001 before sctp.heartbeat                      # the message was retransmitted
 check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=performed                 # the reset was performed
 check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=in_progress               # the reset was deferred
 wait    testobj   sctp.message of=held_back_message_01

@@ -186,6 +186,26 @@ impl Testobject {
         self.send_with_options(sid, text, &options)
     }
 
+    /// Sends a text as one message with a limited lifetime. When this time has passed,
+    /// dcsctp abandons the message instead of retransmitting it (partial reliability,
+    /// RFC 3758).
+    pub fn send_expiring_message(
+        &mut self,
+        sid: u16,
+        text: &str,
+        lifetime: Duration,
+    ) -> Result<(), String> {
+        let options = SendOptions {
+            lifetime: Some(lifetime),
+//# if abandoned
+            // Any number. Without it, dcsctp does not report the abandonment.
+            lifecycle_id: LifecycleId::new(1),
+//# end
+            ..SendOptions::default()
+        };
+        self.send_with_options(sid, text, &options)
+    }
+
     /// Hands a message to dcsctp and sends the packets that result from it.
     fn send_with_options(
         &mut self,

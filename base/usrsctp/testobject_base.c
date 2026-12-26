@@ -341,6 +341,21 @@ bool send_unreliable_message(struct socket *assoc, uint16_t sid, const char *tex
 }
 
 /*
+ * Sends a text as one message with a limited lifetime. When this time has passed,
+ * usrsctp abandons the message instead of retransmitting it (partial reliability,
+ * RFC 7496). Returns false if sending was not possible.
+ */
+bool send_expiring_message(struct socket *assoc, uint16_t sid, const char *text, uint32_t milliseconds)
+{
+	struct sctp_sendv_spa info = { .sendv_flags = SCTP_SEND_SNDINFO_VALID | SCTP_SEND_PRINFO_VALID };
+
+	info.sendv_sndinfo.snd_sid = sid;
+	info.sendv_prinfo.pr_policy = SCTP_PR_SCTP_TTL;
+	info.sendv_prinfo.pr_value = milliseconds;
+	return usrsctp_sendv(assoc, text, strlen(text), NULL, 0, &info, sizeof info, SCTP_SENDV_SPA, 0) > 0;
+}
+
+/*
  * Waits until everything has been sent and acknowledged. usrsctp reports this
  * with an event. If it is already the case, switching on the event triggers it.
  */

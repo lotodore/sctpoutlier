@@ -3,7 +3,7 @@
 //! The testobject based on usrsctp, in C.
 
 use super::{Block, LINE_WIDTH, base, comment, prefixed, testobject_blocks, testobject_header};
-use crate::spec::{Action, Addresses, Size, Spec, Stack, Time};
+use crate::spec::{Action, Addresses, Limit, Size, Spec, Stack, Time};
 
 /// Reduced to what a test needs, see `base`.
 const BASE: &str = include_str!("../../base/usrsctp/testobject_base.c");
@@ -263,11 +263,19 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
             sid,
             count,
             each_acknowledged,
-            max_rtx,
+            limit,
         } => {
-            let call = match max_rtx {
-                Some(times) => {
+            let call = match limit {
+                Some(Limit::Retransmissions(times)) => {
                     format!("send_unreliable_message(assoc, {sid}, \"{name}\", {times})")
+                }
+                Some(Limit::Lifetime(time)) => {
+                    let constant = format!("{}_LIFETIME", name.to_uppercase());
+                    let call =
+                        format!("send_expiring_message(assoc, {sid}, \"{name}\", {constant})");
+                    let meaning = "in milliseconds, then it is abandoned";
+                    parts.constants.push((constant, c_time(*time), meaning));
+                    call
                 }
                 None => format!("send_message(assoc, {sid}, \"{name}\")"),
             };

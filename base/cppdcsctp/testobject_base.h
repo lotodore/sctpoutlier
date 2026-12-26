@@ -45,6 +45,7 @@ class Testobject : private dcsctp::DcSctpSocketCallbacks {
   void report_messages();
   bool send_message(uint16_t sid, const std::string& text);
   bool send_unreliable_message(uint16_t sid, const std::string& text, size_t max_rtx);
+  bool send_expiring_message(uint16_t sid, const std::string& text, int milliseconds);
   void wait_until_abandoned();
   void wait_until_acknowledged();
   void report_status();

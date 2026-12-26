@@ -45,6 +45,7 @@ struct socket *accept_association(struct socket *sock, const char *id);
 void report_messages(struct socket *assoc);
 bool send_message(struct socket *assoc, uint16_t sid, const char *text);
 bool send_unreliable_message(struct socket *assoc, uint16_t sid, const char *text, uint32_t max_rtx);
+bool send_expiring_message(struct socket *assoc, uint16_t sid, const char *text, uint32_t milliseconds);
 void wait_until_acknowledged(struct socket *assoc);
 void report_status(struct socket *assoc);
 
