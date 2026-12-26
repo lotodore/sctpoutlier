@@ -73,6 +73,9 @@ check   testobj   no sctp.message of=old     # what this condition means
 - **Times.** A number with a unit (`20ms`, `1s`), or derived from the retransmission
   timeout (`5*sctp.rto`, `sctp.rto/2`), which has to be set above. A test should
   need only one number, and the rest should follow from it.
+- **Timeout.** As soon as the testobject has started, the diagtool waits at most 10s for
+  each thing the test needs, such as a packet or a report of the testobject. If it does
+  not come, the run ends with an error. The timeout is the same for all tests.
 - Only printable ASCII characters, names of at most 20 characters.
 
 ## Statements
@@ -130,6 +133,7 @@ without `check` always ends with `NOT REPRODUCED`.
 | `check diagtool no sctp.data rtx of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not a retransmission of the message |
 | `check diagtool sctp.data rtx[>=<n>] of=<name> before sctp.heartbeat [path=<n>]` | the opposite: a retransmission of the message comes first, not a HEARTBEAT. With a number, the message has to be retransmitted at least this often |
 | `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
+| `check diagtool sctp.forward_tsn of=<name> delay>=<time>` | the implementation under test has skipped the abandoned message, but not until this time after its first transmission |
 | `check testobj no sctp.message of=<name>` | the application has not received the message |
 | `check testobj sctp.status unack>=1` | the implementation under test reports unacknowledged data |
 | `check testobj crash before sctp.data of=<name>` | the testobject has crashed, the message has not arrived |
@@ -156,10 +160,21 @@ error.
   `rtx` without a number is the same as `rtx>=1`.
 - `check testobj no sctp.message of=<name>` requires a `wait testobj` above: for the
   same message `or sctp.ended`, or for a message that was sent later.
-- `check diagtool sctp.forward_tsn` waits until a FORWARD-TSN skips the message. The
-  message has to be the only one with `max_rtx` or `max_lifetime` and must be sent once,
-  without `count=`: a FORWARD-TSN may skip several messages, but only contains the last
-  sequence number of each stream.
+- `check diagtool sctp.forward_tsn` waits until a FORWARD-TSN skips the message. If none
+  comes, the run ends with an error.
+- With `ssn!=`, the message has to be the only one with `max_rtx` or `max_lifetime` and must
+  be sent once, without `count=`: a FORWARD-TSN may skip several messages, but only contains
+  the last sequence number of each stream.
+- With `delay>=`, the message must have `max_rtx` or `max_lifetime` and be sent once, without
+  `count=`. Unlike with `ssn!=`, further messages of the test can have one of these limits
+  too. The time starts when the first transmission arrives at the diagtool, even if `drop`
+  treats it as lost.
+  - Use a message from `drop`. Otherwise it could be acknowledged and never abandoned, and
+    the condition would use the FORWARD-TSN of a later message.
+  - Derive the time from `sctp.rto`, for example `delay>=sctp.rto/2`, with an RTO that makes
+    it much longer than the delay of a correct implementation. It has to be shorter than the
+    timeout (see "Timeout" above).
+  - It cannot be combined with `delay diagtool sctp.sack by=<time>`.
 - `check testobj sctp.status` is the last line and needs a `sync` directly above it,
   so that the moment of the question is defined.
 - `check testobj crash` is the last line as well, because nothing can follow a crash.

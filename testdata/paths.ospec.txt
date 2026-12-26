@@ -35,4 +35,7 @@ check   diagtool  sctp.data rtx>=2 of=answer before sctp.heartbeat              
 wait    diagtool  sctp.data of=abcdefghijklmnopqrs2 rtx>=1
 check   diagtool  sctp.data rtx>=2 of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1   # the message was retransmitted twice
 
+send    testobj   sctp.message sid=0 max_rtx=0 as unreliable_message01
+check   diagtool  sctp.forward_tsn of=unreliable_message01 delay>=1500ms                  # the message was skipped too late
+
 close   diagtool  sctp.shutdown

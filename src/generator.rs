@@ -558,6 +558,10 @@ fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
         Action::CheckSkippedSsn(name) => {
             format!("!diagtool.is_skipped_with_its_ssn(\"{name}\")?;")
         }
+        Action::CheckSkippedLate { name, delay } => {
+            let delay = rust_time(*delay, parts);
+            format!("diagtool.is_skipped_late(\"{name}\", {delay})?;")
+        }
         Action::CheckCrash(name) => format!("diagtool.crashes_before(\"{name}\")?;"),
         _ => return Vec::new(),
     };
@@ -581,6 +585,7 @@ fn condition_name(action: &Action) -> String {
         }
         Action::CheckUnacknowledged => "data_unacknowledged".to_owned(),
         Action::CheckSkippedSsn(name) => format!("{name}_ssn_not_reported"),
+        Action::CheckSkippedLate { name, .. } => format!("{name}_skipped_late"),
         Action::CheckCrash(_) => "testobject_crashed".to_owned(),
         _ => String::new(),
     }

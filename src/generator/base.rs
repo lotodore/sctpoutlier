@@ -55,6 +55,7 @@ fn applies(case: &str, spec: &Spec) -> bool {
             applies("gaps") || applies("paths") || any(|a| matches!(a, SendData { hold: true, .. }))
         }
         "receives_data_in_order" => applies("receives_data") && !applies("gaps"),
+        "arrival_times" => any(|a| matches!(a, CheckSkippedLate { .. })),
         // SACKs of the diagtool
         "sack_path" => applies("receives_data") && applies("paths"),
         "set_sack" => any(|a| matches!(a, SetSack(_))),

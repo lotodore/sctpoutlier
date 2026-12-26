@@ -1,0 +1,30 @@
+sctpoutlier 1
+test    late_forward_tsn
+title   A message is abandoned when the retransmission timeout expires
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. Two messages must not be retransmitted, and both
+# are lost. Three messages arrive after the first one, so that it is abandoned at once.
+# Nothing follows the last one. An SCTP implementation only notices that it is lost when
+# the retransmission timeout (RTO) expires, and sends the FORWARD-TSN then. The condition
+# is fulfilled and the result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=2s
+setup   testobj   sctp.nodelay=on
+
+setup   diagtool  sctp.init ext=forward_tsn streams=1
+connect diagtool
+
+drop    diagtool  sctp.data of=first,last
+sync    ready
+send    testobj   sctp.message sid=0 max_rtx=0 as first
+send    testobj   sctp.message sid=0 count=3 as later
+send    testobj   sctp.message sid=0 max_rtx=0 as last
+
+# The test only continues after both messages have been abandoned. The diagtool has to
+# remember when the FORWARD-TSN arrived.
+wait    testobj   sctp.dry
+sync    abandoned
+
+check   diagtool  sctp.forward_tsn of=last delay>=sctp.rto/2   # the last message was abandoned after the timeout

@@ -29,6 +29,9 @@ const MAX_NAME_LENGTH: usize = 20;
 const MAX_RESET_STREAMS: usize = 4;
 /// The same applies to messages that are dropped.
 const MAX_DROPPED_MESSAGES: usize = 2;
+/// How long the diagtool waits for each thing a test needs. The generated code contains
+/// the same value as `TIMEOUT`.
+const TIMEOUT: Duration = Duration::from_secs(10);
 const MISSING_ROLE: &str = "`setup testobj role=server` is missing";
 const SEND_AFTER_ABANDONMENT: &str = "`wait testobj sctp.send_failed` needs a `send testobj sctp.message` without `count`, `max_rtx` and `max_lifetime` directly below it";
 /// Names that already have a meaning in the generated Rust code.
@@ -294,6 +297,11 @@ pub enum Action {
     CheckUnacknowledged,
     /// The FORWARD-TSN that skips the message does not contain its SSN.
     CheckSkippedSsn(String),
+    /// The FORWARD-TSN that skips the message arrives at least this long after it.
+    CheckSkippedLate {
+        name: String,
+        delay: Time,
+    },
     /// The testobject crashes before the message arrives.
     CheckCrash(String),
 }
@@ -369,6 +377,7 @@ impl Action {
                 | Self::CheckRetransmitted { .. }
                 | Self::CheckUnacknowledged
                 | Self::CheckSkippedSsn(_)
+                | Self::CheckSkippedLate { .. }
                 | Self::CheckCrash(_)
         )
     }
@@ -728,6 +737,8 @@ struct State {
     stopped_path: Option<usize>,
     /// Whether SACKs have been stopped or delayed.
     sack_changed: bool,
+    /// Whether SACKs have been delayed by a fixed time. The diagtool sleeps then.
+    sack_delayed: bool,
     /// How many retransmissions of a message of the testobject the diagtool has waited
     /// for.
     retransmitted: HashMap<String, u32>,
@@ -738,6 +749,8 @@ struct State {
     unreliable: Vec<(String, u32)>,
     /// Name of the message whose SSN in the FORWARD-TSN is checked.
     skipped: Option<String>,
+    /// Names of the messages for which the delay of the FORWARD-TSN is checked.
+    skipped_late: Vec<String>,
     /// Whether the testobject waits for an abandoned message. usrsctp hands all
     /// messages and events to a callback then, so that nothing else can wait.
     waits_for_abandonment: bool,
@@ -880,6 +893,11 @@ impl State {
                 "`check diagtool sctp.forward_tsn of={name}` needs exactly one message with `max_rtx` or `max_lifetime`, `{name}`"
             );
         }
+        // While the diagtool sleeps, it does not notice when something arrives.
+        ensure!(
+            self.skipped_late.is_empty() || !self.sack_delayed,
+            "`check diagtool sctp.forward_tsn` with `delay` cannot be combined with `delay diagtool sctp.sack by=<time>`"
+        );
         Ok(())
     }
 
@@ -1097,7 +1115,10 @@ impl State {
                     Sack::Never
                 } else {
                     match (args.optional("by")?, args.optional("until")?) {
-                        (Some(time), None) => Sack::After(self.time("by", time)?),
+                        (Some(time), None) => {
+                            self.sack_delayed = true;
+                            Sack::After(self.time("by", time)?)
+                        }
                         (None, Some("rtx")) => Sack::AfterRetransmission,
                         _ => bail!("`delay diagtool sctp.sack` needs `by=<time>` or `until=rtx`"),
                     }
@@ -1302,16 +1323,20 @@ impl State {
     /// a shorter time would become 0.
     fn lifetime(&self, value: &str) -> Result<Time> {
         let time = self.time("max_lifetime", value)?;
-        let duration = match time {
-            Time::Fixed(duration) => duration,
-            Time::RtoMultipliedBy(factor) => self.rto.saturating_mul(factor),
-            Time::RtoDividedBy(divisor) => self.rto / divisor,
-        };
+        let duration = self.duration_of(time);
         ensure!(
             duration.as_millis() > 0 && duration.as_secs() < 3600,
             "`max_lifetime` must be at least 1ms and less than one hour"
         );
         Ok(time)
+    }
+
+    fn duration_of(&self, time: Time) -> Duration {
+        match time {
+            Time::Fixed(duration) => duration,
+            Time::RtoMultipliedBy(factor) => self.rto.saturating_mul(factor),
+            Time::RtoDividedBy(divisor) => self.rto / divisor,
+        }
     }
 
     /// The names in `drop diagtool sctp.data of=…`. They are defined further down,
@@ -1358,9 +1383,15 @@ impl State {
         if args.command == "sctp.data" {
             return self.check_before_heartbeat(args, true);
         }
-        // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
         if args.command == "sctp.forward_tsn" {
             let name = self.message(args.required("of")?)?;
+            // check diagtool sctp.forward_tsn of=abandoned delay>=sctp.rto/2
+            if let Some(delay) = args.optional_with("delay", ">=")? {
+                let delay = self.time("delay", delay)?;
+                args.finish()?;
+                return self.check_skipped_late(name, delay);
+            }
+            // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
             ensure!(
                 args.required_with("ssn", "!=")?.strip_suffix(".ssn") == Some(&name),
                 "`ssn` can only be compared with `{name}.ssn`"
@@ -1385,6 +1416,27 @@ impl State {
         let expected = reset_result(args.required("result")?)?;
         args.finish()?;
         Ok(Action::CheckResetResult { reset, expected })
+    }
+
+    /// How long after the message the FORWARD-TSN arrives. Only its TSN is compared, so
+    /// other messages may be abandoned as well.
+    fn check_skipped_late(&mut self, name: String, delay: Time) -> Result<Action> {
+        ensure!(
+            self.unreliable.contains(&(name.clone(), 1)),
+            "`{name}` needs `max_rtx` or `max_lifetime` and must be sent once, without `count`"
+        );
+        let duration = self.duration_of(delay);
+        ensure!(
+            duration.as_millis() > 0 && duration < TIMEOUT,
+            "`delay` must be at least 1ms and less than the timeout of {}s",
+            TIMEOUT.as_secs()
+        );
+        ensure!(
+            !self.skipped_late.contains(&name),
+            "the delay of `{name}` can only be checked once"
+        );
+        self.skipped_late.push(name.clone());
+        Ok(Action::CheckSkippedLate { name, delay })
     }
 
     /// What comes first, a message or a HEARTBEAT. `expected` says whether the
@@ -2271,6 +2323,68 @@ mod tests {
         ] {
             assert!(error(&body).contains("needs exactly one message with `max_rtx`"));
         }
+    }
+
+    #[test]
+    fn the_timeout_is_the_same_everywhere() {
+        let seconds = TIMEOUT.as_secs();
+        let code = format!("const TIMEOUT: Duration = Duration::from_secs({seconds});");
+        assert!(include_str!("../base/diagtool_base.rs").contains(&code));
+        let text = format!("waits at most {seconds}s for\n");
+        assert!(include_str!("../LANGUAGE.md").contains(&text));
+    }
+
+    #[test]
+    fn checks_the_delay_of_a_forward_tsn() {
+        let parse = |body: &str| {
+            let setup = SETUP.replace("ext=reconfig", "ext=forward_tsn");
+            Spec::parse(&format!("{HEADER}{setup}{body}"))
+        };
+        let error = |body: &str| format!("{:#}", parse(body).unwrap_err());
+        let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
+        let others = "send testobj sctp.message sid=0 max_rtx=0 as b\n\
+                      send testobj sctp.message sid=0 max_lifetime=1s count=2 as c\n";
+        let check = "check diagtool sctp.forward_tsn of=a delay>=sctp.rto/2 # x\n";
+        let spec = parse(&format!("{send}{others}{check}")).unwrap();
+        assert!(spec.statements().any(|s| s.action
+            == Action::CheckSkippedLate {
+                name: "a".into(),
+                delay: Time::RtoDividedBy(2)
+            }));
+        let both = check.replace("of=a", "of=b");
+        parse(&format!("{send}{others}{check}{both}")).unwrap();
+        parse(&format!("{}{check}", send.replace("rtx=0", "lifetime=5ms"))).unwrap();
+        parse(&format!(
+            "{send}{check}{}",
+            check.replace("sctp.rto/2", "2s")
+        ))
+        .expect_err("the same message twice");
+
+        assert!(error(check).contains("`a` is not a message of the testobject"));
+        let equal = check.replace(">=", "=");
+        assert!(error(&format!("{send}{equal}")).contains("`delay` needs `>=`"));
+        assert!(error(&format!("{send}{check}{check}")).contains("only be checked once"));
+        for send in [
+            send.replace("max_rtx=0 ", ""),
+            send.replace("max_rtx=0", "max_rtx=0 count=2"),
+        ] {
+            assert!(error(&format!("{send}{check}")).contains("needs `max_rtx`"));
+        }
+        for wrong in ["0ms", "sctp.rto/21", "10s", "500*sctp.rto"] {
+            let check = check.replace("sctp.rto/2", wrong);
+            assert!(
+                error(&format!("{send}{check}")).contains("at least 1ms and less than the timeout")
+            );
+        }
+        let ssn = check.replace("# x", "ssn!=a.ssn # x");
+        parse(&format!("{send}{ssn}")).expect_err("only one of them");
+        let delayed = "delay diagtool sctp.sack by=10ms\n";
+        assert!(error(&format!("{delayed}{send}{check}")).contains("cannot be combined with"));
+        assert!(error(&format!("{send}{check}{delayed}")).contains("cannot be combined with"));
+        parse(&format!(
+            "delay diagtool sctp.sack until=rtx\n{send}{check}"
+        ))
+        .unwrap();
     }
 
     #[test]

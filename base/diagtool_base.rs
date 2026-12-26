@@ -294,6 +294,10 @@ pub struct Diagtool {
     started: Instant,
     /// All chunks received so far.
     received: Vec<Chunk>,
+//# if arrival_times
+    /// When each of them has arrived, in the same order.
+    received_at: Vec<Instant>,
+//# end
     /// How many of them had arrived when the test last sent something.
     received_before_send: usize,
     /// Everything the testobject has reported so far.
@@ -441,6 +445,9 @@ impl Diagtool {
 //# end
             started: Instant::now(),
             received: vec![],
+//# if arrival_times
+            received_at: vec![],
+//# end
             received_before_send: 0,
             reports: vec![],
             peer_tag: 0,
@@ -899,6 +906,33 @@ impl Diagtool {
         Ok(skip.skipped_streams().contains(&message.sid_and_ssn()))
     }
 
+    /// Waits until the testobject abandons the DATA with the given text. Returns
+    /// whether the FORWARD-TSN, which tells the receiver not to wait for this DATA any
+    /// longer, arrives at least `delay` after the first transmission of the DATA.
+    pub fn is_skipped_late(&mut self, text: &str, delay: Duration) -> Result<bool, String> {
+        let tsn = self.wait_message(text)?;
+        let sent_at = self.wait_arrival_time("DATA", |c| c.kind == DATA && c.tsn() == tsn)?;
+        let skip = format!("FORWARD-TSN for \"{text}\"");
+        let skipped_at = self.wait_arrival_time(&skip, |c| {
+            let is_included = c.tsn().wrapping_sub(tsn) < u32::MAX / 2;
+            c.kind == FORWARD_TSN && is_included
+        })?;
+        Ok(skipped_at - sent_at >= delay)
+    }
+
+    /// Waits for a chunk and returns when it has arrived, which may have been long
+    /// before this function is called. `name` is for the error message.
+    fn wait_arrival_time(
+        &mut self,
+        name: &str,
+        matches: impl Fn(&Chunk) -> bool,
+    ) -> Result<Instant, String> {
+        self.find_chunk(0, TIMEOUT, &matches)?;
+        let index = self.received.iter().position(matches);
+        let index = index.ok_or(format!("timeout, no {name}"))?;
+        Ok(self.received_at[index])
+    }
+
     /// Whether the testobject crashes before DATA with the given text arrives.
     pub fn crashes_before(&mut self, text: &str) -> Result<bool, String> {
         // Waiting fails if the testobject ends, but not every end is a crash.
@@ -1161,6 +1195,9 @@ impl Diagtool {
                 // It gets no answer, but still shows that the testobject is idle.
                 if chunk.kind == HEARTBEAT {
                     self.received.push(chunk);
+//# if arrival_times
+                    self.received_at.push(Instant::now());
+//# end
                 }
             }
             return Ok(());
@@ -1229,6 +1266,9 @@ impl Diagtool {
         }
 //# end
         self.received.extend(chunks);
+//# if arrival_times
+        self.received_at.resize(self.received.len(), Instant::now());
+//# end
         Ok(())
     }
 
