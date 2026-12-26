@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    immediate_send
 title   A message is sent as soon as possible
 testobj dcsctp
@@ -17,4 +17,5 @@ connect diagtool
 send    testobj   sctp.message sid=0 as prompt
 sync    handed_over
 
-check   diagtool  no sctp.data of=prompt before sctp.heartbeat   # the message was not sent
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data of=prompt   # the message was not sent

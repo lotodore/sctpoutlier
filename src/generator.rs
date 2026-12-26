@@ -19,7 +19,9 @@ use std::collections::BTreeSet;
 use std::mem;
 use std::time::Duration;
 
-use crate::spec::{Action, Addresses, Extension, Paragraphs, ResetResult, Sack, Spec, Stack, Time};
+use crate::spec::{
+    Action, Addresses, Extension, Observation, Paragraphs, ResetResult, Sack, Spec, Stack, Time,
+};
 
 /// Reduced to what a test needs, see `base`.
 const DIAGTOOL_BASE: &str = include_str!("../base/diagtool_base.rs");
@@ -28,6 +30,8 @@ const DIAGTOOL_BASE: &str = include_str!("../base/diagtool_base.rs");
 const LINE_WIDTH: usize = 80;
 /// Where rustfmt wraps code.
 const RUST_CODE_WIDTH: usize = 100;
+/// Width of the arguments of a call, if there are several of them.
+const RUST_ARGUMENTS_WIDTH: usize = 60;
 
 /// How the generated files explain where they come from.
 const SPEC_HINT: &str = "Generated from a test specification. Its lines are quoted with \"SPEC:\", \
@@ -314,8 +318,11 @@ fn used_variables(spec: &Spec) -> BTreeSet<String> {
                 retransmissions: Some(_),
                 ..
             }
-            | Action::CheckNotRetransmitted { name, .. }
-            | Action::CheckRetransmitted { name, .. } => used.insert(format!("{name}_tsn")),
+            | Action::WaitSkipped(name)
+            | Action::CheckNotRetransmitted(name)
+            | Action::CheckRetransmitted { name, .. }
+            | Action::CheckSkippedSsn(name)
+            | Action::CheckNotSkipped(name) => used.insert(format!("{name}_tsn")),
             _ => false,
         };
     }
@@ -326,9 +333,12 @@ fn diagtool_blocks(spec: &Spec, parts: &mut RustParts) -> Vec<Block> {
     let mut blocks = Blocks::default();
     let mut init = Init::default();
     let mut verbose = true;
+    let actions: Vec<_> = spec.statements().map(|s| &s.action).collect();
+    let mut following = actions.iter().copied();
     for step in &spec.steps {
         let mut explained = false;
         for statement in &step.statements {
+            following.next();
             if let Action::SetRto(rto) = statement.action {
                 parts.rto = Some(rto);
             }
@@ -348,7 +358,13 @@ fn diagtool_blocks(spec: &Spec, parts: &mut RustParts) -> Vec<Block> {
             {
                 init = (*streams, extensions, *addresses);
             }
-            let code = diagtool_code(&statement.action, init, parts);
+            let code = match &statement.action {
+                Action::Observe(observation) => {
+                    let checks = following.clone().take_while(|action| action.is_check());
+                    observe(observation, checks, parts)
+                }
+                action => diagtool_code(action, init, parts),
+            };
             if code.is_empty() {
                 continue;
             }
@@ -496,14 +512,16 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             }
             return code;
         }
-        Action::WaitDelivery { name, or_end } => {
-            let function = if *or_end {
-                "wait_delivery_or_end"
-            } else {
-                "wait_delivery"
-            };
-            format!("diagtool.{function}(\"{name}\")?;")
+        Action::WaitSkipped(name) => {
+            let mut code = Vec::new();
+            if parts.known_tsns.insert(name.clone()) {
+                let call = format!("diagtool.wait_message(\"{name}\")?;");
+                code.extend(assign(&format!("{name}_tsn"), &call));
+            }
+            code.push(format!("diagtool.wait_forward_tsn({name}_tsn)?;"));
+            return code;
         }
+        Action::WaitDelivery(name) => format!("diagtool.wait_delivery(\"{name}\")?;"),
         Action::Sync(name) => format!("diagtool.sync(\"{name}\")?;"),
         action if action.is_check() => return check_code(action, parts),
         _ => return Vec::new(),
@@ -518,6 +536,67 @@ fn send(name: &str, path: usize) -> String {
     }
 }
 
+/// Lets the diagtool observe the testobject, until the conditions below are certain.
+fn observe<'a>(
+    observation: &Observation,
+    checks: impl Iterator<Item = &'a Action>,
+    parts: &mut RustParts,
+) -> Vec<String> {
+    let call = match observation {
+        Observation::For(time) => format!("observe_for({}, ", rust_time(*time, parts)),
+        Observation::Heartbeat { path: None } => "observe_until_heartbeat(".to_owned(),
+        Observation::Heartbeat { path: Some(path) } => {
+            format!("observe_until_second_heartbeat({path}, ")
+        }
+        Observation::Message(name) => format!("observe_until_message(\"{name}\", "),
+        Observation::Delivery(name) => format!("observe_until_delivery(\"{name}\", "),
+        Observation::End => "observe_until_end(".to_owned(),
+    };
+    let events = checks.filter_map(observed_event);
+    let events: Vec<_> = events.map(|event| format!("d.{event}")).collect();
+    let line = format!("diagtool.{call}|d| {})?;", events.join(" && "));
+    // Wrapped like rustfmt does it.
+    let arguments = line.len() - line.find('(').unwrap_or_default() - "()?;".len();
+    let fits = call.ends_with('(') || arguments <= RUST_ARGUMENTS_WIDTH;
+    if fits && line.len() + 4 <= RUST_CODE_WIDTH - 2 {
+        return vec![line];
+    }
+    let method = line.trim_start_matches("diagtool");
+    if fits && method.len() + 8 < RUST_CODE_WIDTH {
+        return vec!["diagtool".to_owned(), format!("    {method}")];
+    }
+    let mut code = vec![format!("diagtool.{call}|d| {{")];
+    let condition = events.join(" && ");
+    if condition.len() + 8 <= RUST_CODE_WIDTH {
+        code.push(format!("    {condition}"));
+    } else {
+        code.push(format!("    {}", events[0]));
+        code.extend(
+            events[1..]
+                .iter()
+                .map(|event| format!("        && {event}")),
+        );
+    }
+    code.push("})?;".to_owned());
+    code
+}
+
+/// The event a condition looks for, or is the absence of, as a call of the diagtool.
+/// `None` if the condition does not depend on an observation.
+fn observed_event(action: &Action) -> Option<String> {
+    Some(match action {
+        Action::CheckNotDelivered(name) => format!("was_delivered(\"{name}\")"),
+        Action::CheckNotSent(name) => format!("was_sent(\"{name}\")"),
+        Action::CheckNotRetransmitted(name) => format!("was_retransmitted({name}_tsn, 1)"),
+        Action::CheckRetransmitted { name, times } => {
+            format!("was_retransmitted({name}_tsn, {times})")
+        }
+        Action::CheckNotSkipped(name) => format!("was_skipped({name}_tsn)"),
+        Action::CheckCrash => "has_crashed()".to_owned(),
+        _ => return None,
+    })
+}
+
 /// Evaluates one condition and stores the result in a variable.
 fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
     let mut before = Vec::new();
@@ -526,44 +605,18 @@ fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
             let constant = result_constant(*expected, parts);
             format!("{reset}_result == {constant};")
         }
-        Action::CheckNotDelivered(name) => format!("!diagtool.was_delivered(\"{name}\");"),
-        Action::CheckNotSent { name, path } => match path {
-            None => format!("!diagtool.is_sent_before_heartbeat(\"{name}\")?;"),
-            Some(path) => {
-                format!("!diagtool.is_sent_before_second_heartbeat(\"{name}\", {path})?;")
-            }
-        },
-        Action::CheckNotRetransmitted { name, path } => match path {
-            None => format!("!diagtool.is_retransmitted_before_heartbeat({name}_tsn)?;"),
-            Some(path) => {
-                format!("!diagtool.is_retransmitted_before_second_heartbeat({name}_tsn, {path})?;")
-            }
-        },
-        Action::CheckRetransmitted { name, times, path } => match (times, path) {
-            (1, None) => format!("diagtool.is_retransmitted_before_heartbeat({name}_tsn)?;"),
-            (1, Some(path)) => {
-                format!("diagtool.is_retransmitted_before_second_heartbeat({name}_tsn, {path})?;")
-            }
-            (_, None) => {
-                format!("diagtool.is_retransmitted_again_before_heartbeat({name}_tsn, {times})?;")
-            }
-            (_, Some(path)) => format!(
-                "diagtool.is_retransmitted_again_before_second_heartbeat({name}_tsn, {times}, {path})?;"
-            ),
-        },
         Action::CheckUnacknowledged => {
             before.push("let status = diagtool.wait_report(&[\"status\"])?;".to_owned());
             "!status.contains(\"unacknowledged=0\");".to_owned()
         }
         Action::CheckSkippedSsn(name) => {
-            format!("!diagtool.is_skipped_with_its_ssn(\"{name}\")?;")
+            format!("!diagtool.was_skipped_with_its_ssn({name}_tsn);")
         }
-        Action::CheckSkippedLate { name, delay } => {
-            let delay = rust_time(*delay, parts);
-            format!("diagtool.is_skipped_late(\"{name}\", {delay})?;")
+        Action::CheckRetransmitted { .. } | Action::CheckCrash => {
+            format!("diagtool.{};", observed_event(action).unwrap_or_default())
         }
-        Action::CheckCrash(name) => format!("diagtool.crashes_before(\"{name}\")?;"),
-        _ => return Vec::new(),
+        // All others are true if something has not happened.
+        _ => format!("!diagtool.{};", observed_event(action).unwrap_or_default()),
     };
     before.extend(assign(&condition_name(action), &value));
     before
@@ -577,16 +630,16 @@ fn condition_name(action: &Action) -> String {
             ResetResult::InProgress => format!("{reset}_in_progress"),
         },
         Action::CheckNotDelivered(name) => format!("{name}_not_delivered"),
-        Action::CheckNotSent { name, .. } => format!("{name}_not_sent"),
-        Action::CheckNotRetransmitted { name, .. } => format!("{name}_not_retransmitted"),
+        Action::CheckNotSent(name) => format!("{name}_not_sent"),
+        Action::CheckNotRetransmitted(name) => format!("{name}_not_retransmitted"),
         Action::CheckRetransmitted { name, times: 1, .. } => format!("{name}_retransmitted"),
         Action::CheckRetransmitted { name, times, .. } => {
             format!("{name}_retransmitted_{times}_times")
         }
         Action::CheckUnacknowledged => "data_unacknowledged".to_owned(),
         Action::CheckSkippedSsn(name) => format!("{name}_ssn_not_reported"),
-        Action::CheckSkippedLate { name, .. } => format!("{name}_skipped_late"),
-        Action::CheckCrash(_) => "testobject_crashed".to_owned(),
+        Action::CheckNotSkipped(name) => format!("{name}_not_skipped"),
+        Action::CheckCrash => "testobject_crashed".to_owned(),
         _ => String::new(),
     }
 }
@@ -786,7 +839,7 @@ mod tests {
 
     /// Every specification there is, for every stack it can run with.
     fn all_variants() -> Vec<(Spec, Stack)> {
-        let small = "sctpoutlier 1\ntest small\ntitle Small\ntestobj dcsctp\nsetup testobj role=server\n\
+        let small = "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\nsetup testobj role=server\n\
                      setup diagtool sctp.init streams=1\nconnect diagtool\n";
         let mut texts = [EVERYTHING, ABANDONED, PATHS, small]
             .map(str::to_owned)

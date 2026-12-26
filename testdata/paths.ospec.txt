@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    paths
 title   Statements for two paths
 testobj usrsctp
@@ -23,19 +23,22 @@ wait    diagtool  sctp.data of=answer path=2
 resume  diagtool  path=1
 send    testobj   sctp.message sid=0 as abcdefghijklmnopqrs2
 sync    handed_over
-check   diagtool  no sctp.data of=abcdefghijklmnopqrs2 before sctp.heartbeat              # the message was not sent on any path
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data of=abcdefghijklmnopqrs2       # the message was not sent on any path
 send    testobj   sctp.message sid=0 as other
 sync    other_handed_over
-check   diagtool  no sctp.data of=other before sctp.heartbeat path=2                      # the message was not sent
+observe diagtool  until=sctp.heartbeat path=2
+check   diagtool  no sctp.data of=other                      # the message was not sent
 wait    diagtool  sctp.data of=abcdefghijklmnopqrs2
-check   diagtool  no sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat          # the message was not retransmitted on any path
-check   diagtool  no sctp.data rtx of=answer before sctp.heartbeat path=1                 # the message was not retransmitted
-check   diagtool  sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1      # the message was retransmitted
-check   diagtool  sctp.data rtx>=2 of=answer before sctp.heartbeat                        # the message was retransmitted twice on any path
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=abcdefghijklmnopqrs2   # the message was not retransmitted on any path
+observe diagtool  until=sctp.heartbeat path=1
+check   diagtool  no sctp.data rtx of=answer                 # the message was not retransmitted
+check   diagtool  sctp.data rtx of=abcdefghijklmnopqrs2      # the message was retransmitted
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx>=2 of=answer                 # the message was retransmitted twice on any path
 wait    diagtool  sctp.data of=abcdefghijklmnopqrs2 rtx>=1
-check   diagtool  sctp.data rtx>=2 of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1   # the message was retransmitted twice
-
-send    testobj   sctp.message sid=0 max_rtx=0 as unreliable_message01
-check   diagtool  sctp.forward_tsn of=unreliable_message01 delay>=1500ms                  # the message was skipped too late
+observe diagtool  until=sctp.heartbeat path=1
+check   diagtool  sctp.data rtx>=2 of=abcdefghijklmnopqrs2   # the message was retransmitted twice
 
 close   diagtool  sctp.shutdown

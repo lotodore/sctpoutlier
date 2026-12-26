@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    multihoming
 title   Smoke test of an association with two paths
 testobj usrsctp

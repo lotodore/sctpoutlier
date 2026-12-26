@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    idle_paths
 title   An acknowledged message is not retransmitted on any path
 testobj usrsctp
@@ -19,4 +19,5 @@ connect diagtool
 send    testobj   sctp.message sid=0 as once
 wait    diagtool  sctp.data of=once
 
-check   diagtool  no sctp.data rtx of=once before sctp.heartbeat   # there is no reason to send it again
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=once   # there is no reason to send it again

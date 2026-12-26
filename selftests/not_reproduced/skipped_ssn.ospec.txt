@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    skipped_ssn
 title   The sequence number of an abandoned message is reported
 testobj dcsctp
@@ -23,4 +23,5 @@ send    testobj   sctp.message sid=1 count=2 as earlier
 send    testobj   sctp.message sid=1 max_rtx=0 as unreliable
 send    testobj   sctp.message sid=1 count=3 as later
 
+wait    diagtool  sctp.forward_tsn of=unreliable
 check   diagtool  sctp.forward_tsn of=unreliable ssn!=unreliable.ssn   # the reported sequence number is wrong

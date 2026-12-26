@@ -6,7 +6,7 @@ one of them, `cargo outlier language` prints this text.
 ## Structure
 
 ```
-sctpoutlier 1
+sctpoutlier 2
 test    usrsctp_issue760
 title   usrsctp delivers messages from before a stream reset after it
 link    https://github.com/sctplab/usrsctp/issues/760
@@ -21,8 +21,7 @@ connect diagtool
 
 # Explains the lines directly below it.
 send    diagtool  sctp.data sid=2 as old
-wait    testobj   sctp.message of=old or sctp.ended
-
+observe testobj   until=sctp.ended
 check   testobj   no sctp.message of=old     # what this condition means
 ```
 
@@ -65,8 +64,9 @@ check   testobj   no sctp.message of=old     # what this condition means
   bottom, independently of each other. They only wait for each other at a `sync`.
   There is exactly one of each. `testobj2`, `diagtool2` and so on are reserved for
   later, a specification cannot use them as a name.
-- **Version.** `sctpoutlier 1` changes only if an existing specification would get a
-  different meaning. New statements and fields do not change it.
+- **Version.** The number in `sctpoutlier 2` changes only if an existing specification would
+  become invalid or get a different meaning. New statements and fields do not change it.
+  Only the current version is supported.
 - **Values.** `as old` names a message or a stream reset. The name is also the text
   that is sent. `old.tsn` is the TSN of the message, `reset1.seq` the request
   number of the stream reset.
@@ -108,13 +108,19 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `wait diagtool sctp.data of=<name> [rtx>=<n>]` | wait for a message or for its retransmissions |
 | `wait diagtool sctp.data of=<name> path=<n>` | wait until a message arrives on this path, no matter whether it is a retransmission |
 | `wait diagtool sctp.abort` | wait for an ABORT |
+| `wait diagtool sctp.forward_tsn of=<name>` | wait until a FORWARD-TSN skips a message with `max_rtx` or `max_lifetime` |
+| `observe diagtool until=sctp.heartbeat [path=<n>]` | observe until the testobject sends a HEARTBEAT, so it was idle |
+| `observe diagtool until=sctp.data of=<name>` | observe until this message arrives at the diagtool |
+| `observe diagtool for=<time>` | observe for this time |
 | `send testobj sctp.message sid=<n> [count=<n> [each=sctp.dry]] as <name>` | send messages, with `each=sctp.dry` one after the other has been acknowledged |
 | `send testobj sctp.message sid=<n> max_rtx=<n> [count=<n>] as <name>` | send messages that are abandoned instead of being retransmitted more often than this (partial reliability) |
 | `send testobj sctp.message sid=<n> max_lifetime=<time> [count=<n>] as <name>` | send messages that are abandoned when this time has passed since the application sent them (partial reliability) |
 | `flood testobj sctp.message sid=<n> as <name> until=<sync>` | send without a break until the diagtool arrives at the sync point |
 | `wait testobj sctp.dry` | wait until everything has been acknowledged |
-| `wait testobj sctp.message of=<name> [or sctp.ended]` | wait until the application has received a message, or until the association has ended |
+| `wait testobj sctp.message of=<name>` | wait until the application has received a message |
 | `wait testobj sctp.send_failed` | wait until the implementation has reported that it has abandoned a message |
+| `observe testobj until=sctp.message of=<name>` | observe until the application has received this message |
+| `observe testobj until=sctp.ended` | observe until the association has ended |
 | `sync <name>` | both sides wait for each other |
 
 `log=off` at the end of a `diagtool` or `sync` line switches the packet log off
@@ -126,61 +132,131 @@ All `check` lines have to be true for the bug to count as reproduced. Each needs
 comment, which is quoted at the place where the generated code decides. A test
 without `check` always ends with `NOT REPRODUCED`.
 
-| Condition | True if |
-|---|---|
-| `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | the stream reset was answered like this |
-| `check diagtool no sctp.data of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not the message |
-| `check diagtool no sctp.data rtx of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not a retransmission of the message |
-| `check diagtool sctp.data rtx[>=<n>] of=<name> before sctp.heartbeat [path=<n>]` | the opposite: a retransmission of the message comes first, not a HEARTBEAT. With a number, the message has to be retransmitted at least this often |
-| `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
-| `check diagtool sctp.forward_tsn of=<name> delay>=<time>` | the implementation under test has skipped the abandoned message, but not until this time after its first transmission |
-| `check testobj no sctp.message of=<name>` | the application has not received the message |
-| `check testobj sctp.status unack>=1` | the implementation under test reports unacknowledged data |
-| `check testobj crash before sctp.data of=<name>` | the testobject has crashed, the message has not arrived |
+A `check` never waits. It evaluates what has happened up to its line. The second column says
+which line is needed above it, see the next section.
 
-**Something that does not happen.** A test cannot wait for it, and a fixed time would
-only be a guess. An SCTP implementation sends a HEARTBEAT if it has not sent anything
-for the time set with `sctp.heartbeat`. If the HEARTBEAT comes first, it was idle. This
-needs `setup testobj sctp.heartbeat`, with a longer time than a correct retransmission
-takes. `5*sctp.rto` has proven itself. If neither of them comes, the run ends with an
-error.
+| Condition | Needs | True if |
+|---|---|---|
+| `check diagtool no sctp.data of=<name>` | `observe diagtool until=sctp.heartbeat` | the message was not sent |
+| `check diagtool no sctp.data rtx of=<name>` | `observe diagtool until=sctp.heartbeat` | the message was not retransmitted |
+| `check diagtool sctp.data rtx[>=<n>] of=<name>` | `observe diagtool until=sctp.heartbeat` | the opposite: the message was retransmitted, with a number at least this often |
+| `check diagtool no sctp.forward_tsn of=<name>` | `observe diagtool for=<time>` | the implementation under test has not skipped the abandoned message, although there was time for it |
+| `check testobj no sctp.message of=<name>` | `observe testobj until=…` or `observe diagtool for=<time>` | the application has not received the message |
+| `check testobj crash` | any `observe` | the testobject has crashed |
+| `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | `wait diagtool sctp.reconfig_resp` | the stream reset was answered like this |
+| `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | `wait diagtool sctp.forward_tsn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
+| `check testobj sctp.status unack>=1` | `sync` | the implementation under test reports unacknowledged data |
 
-- Without `rtx`, a `sync` directly above is required, after the line that sends the
-  message. Only a HEARTBEAT after this point counts.
-- With `rtx`, `wait diagtool sctp.data of=<name>` is required above. Only a HEARTBEAT after
-  the first transmission of the message counts.
+## Wait or observe
+
+- **`wait`** is for something that has to happen, with and without the bug. If it does not
+  come, the run ends with an error.
+- **`observe`** is for something that may or may not happen, because exactly this shows whether
+  the bug has occurred. The `check` lines directly below it evaluate what was observed. Every
+  `check` with `no` needs an `observe`.
+
+```
+wait    diagtool  sctp.data of=lost             # has to arrive in any case
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=lost   # the message was not retransmitted
+```
+
+**The end of `observe`.** `observe` ends with the event behind `until=` or when the time behind
+`for=` is over. It ends earlier as soon as the results of all `check` lines below it are
+certain. In the example, a retransmission ends it immediately, because `no sctp.data rtx` can
+no longer become true. If the event behind `until=` does not come and the results are not
+certain either, the run ends with an error after the timeout.
+
+- Each `observe` belongs to the `check` lines directly below it. There can be several of
+  them. The conditions about `sctp.reconfig_resp` and `ssn!=` are also possible there, but
+  at least one line has to depend on `observe`.
+- The same condition is only possible once.
+- If the testobject ends unexpectedly in the meantime, for example because the association
+  has ended, the run ends with an error. The exceptions are `until=sctp.ended` and
+  `check testobj crash`.
+
+**Until a HEARTBEAT.** An SCTP implementation sends a HEARTBEAT if it has not sent anything
+for the time set with `sctp.heartbeat`. If it comes, the implementation was idle. This needs
+`setup testobj sctp.heartbeat`, with a longer time than a correct retransmission takes.
+`5*sctp.rto` has proven itself. Only a HEARTBEAT that arrives after the start of `observe`
+counts.
+
+- `check diagtool no sctp.data` without `rtx` requires a `sync` directly above `observe`, after
+  the line that sends the message.
+- With `rtx`, `wait diagtool sctp.data of=<name>` is required above.
 - `check diagtool sctp.data rtx` is for a retransmission that must not happen. If every
   correct implementation retransmits the message, use `wait diagtool sctp.data of=<name>
-  rtx>=1` instead, which ends with an error if nothing comes.
-- `rtx>=2` is for a message that has to be retransmitted once, but not again. This needs two
-  lines: `wait diagtool sctp.data of=<name> rtx>=1` waits for the correct retransmission, and
-  below it, `check` with `rtx>=2` decides whether another one follows. Only a HEARTBEAT after
-  the correct retransmission counts. The number in `wait` is always one less than in `check`:
-  if two retransmissions are correct, it is `rtx>=2` in `wait` and `rtx>=3` in `check`.
-  `rtx` without a number is the same as `rtx>=1`.
-- `check testobj no sctp.message of=<name>` requires a `wait testobj` above: for the
-  same message `or sctp.ended`, or for a message that was sent later.
-- `check diagtool sctp.forward_tsn` waits until a FORWARD-TSN skips the message. If none
-  comes, the run ends with an error.
-- With `ssn!=`, the message has to be the only one with `max_rtx` or `max_lifetime` and must
-  be sent once, without `count=`: a FORWARD-TSN may skip several messages, but only contains
-  the last sequence number of each stream.
-- With `delay>=`, the message must have `max_rtx` or `max_lifetime` and be sent once, without
-  `count=`. Unlike with `ssn!=`, further messages of the test can have one of these limits
-  too. The time starts when the first transmission arrives at the diagtool, even if `drop`
-  treats it as lost.
-  - Use a message from `drop`. Otherwise it could be acknowledged and never abandoned, and
-    the condition would use the FORWARD-TSN of a later message.
-  - Derive the time from `sctp.rto`, for example `delay>=sctp.rto/2`, with an RTO that makes
-    it much longer than the delay of a correct implementation. It has to be shorter than the
-    timeout (see "Timeout" above).
-  - It cannot be combined with `delay diagtool sctp.sack by=<time>`.
-- `check testobj sctp.status` is the last line and needs a `sync` directly above it,
-  so that the moment of the question is defined.
-- `check testobj crash` is the last line as well, because nothing can follow a crash.
-  The message has to be one that every correct implementation sends.
+  rtx>=1` instead.
+- `rtx>=2` is for a message that has to be retransmitted once, but not again. This needs
+  `wait diagtool sctp.data of=<name> rtx>=1` above `observe`, which waits for the correct
+  retransmission. The number in `wait` is always one less than in `check`: if two
+  retransmissions are correct, it is `rtx>=2` in `wait` and `rtx>=3` in `check`. `rtx` without
+  a number is the same as `rtx>=1`.
 
-**Crashes.** In a test with `check testobj crash`, the testobject reports to the diagtool
+**Until a message or the end of the association.** `check testobj no sctp.message` needs one
+of these lines:
+
+- `observe testobj until=sctp.message of=<name>`, if a message that was sent later is
+  delivered with and without the bug. It must not be able to overtake the missing one in a
+  correct implementation.
+- `observe testobj until=sctp.ended`, if the bug ends the association. Without the bug, the
+  message is delivered, and this ends `observe`.
+- `observe diagtool for=<time>`, if there is no such event.
+
+From this condition on, the testobject only reports messages and cannot send anything else.
+
+**For a certain time.** Use this only if there is no event that is certain to come later:
+
+```
+wait    diagtool  sctp.data of=lost
+observe diagtool  for=sctp.rto/2
+check   diagtool  no sctp.forward_tsn of=lost   # the peer was not told in time to skip it
+```
+
+- The time must not be a guess. It has to be much longer than a correct implementation needs.
+  If the expected event only comes too late because of the bug, for example when the RTO
+  expires, the time has to be much shorter than this. A run with the bug takes the whole time.
+- The time starts when the test arrives at this line. `check diagtool no sctp.forward_tsn`
+  therefore requires `wait diagtool sctp.data of=<name>` above `observe`.
+- `check testobj no sctp.message` needs a `sync` above `observe` if the testobject has sent
+  something or waited before. Otherwise it might not report messages yet.
+- The time is at least 1ms and at most as long as the timeout. During a `flood`, `for=` is
+  not possible.
+
+## Details
+
+**FORWARD-TSN.** Two conditions, with different rules for the message:
+
+- With `ssn!=`, it has to be the only one with `max_rtx` or `max_lifetime` and must be sent
+  once, without `count=`: a FORWARD-TSN may skip several messages, but only contains the last
+  sequence number of each stream.
+- With `no`, it needs `max_rtx=0`, without `count=`, and has to be in `drop`. Any other message
+  could be acknowledged, and then no FORWARD-TSN is needed. Further messages of the test can
+  have limits too.
+
+**The last line.** Nothing can follow these two conditions:
+
+- `check testobj sctp.status` needs a `sync` directly above it, so that the moment of the
+  question is defined.
+- `check testobj crash`, because the testobject is gone.
+
+**Crashes.** `check testobj crash` works with every `observe`. Without the bug, the event behind
+`until=` ends it. This has to be an event that every correct implementation reaches, and only
+after the point where the bug causes the crash:
+
+| Without the bug, the implementation under test | Suitable line |
+|---|---|
+| sends another message | `observe diagtool until=sctp.data of=<name>` |
+| delivers another message | `observe testobj until=sctp.message of=<name>` |
+| ends the association, for example with an ABORT | `observe testobj until=sctp.ended` |
+| does nothing special | `observe diagtool until=sctp.heartbeat` |
+
+- A crash during `wait` or `sync` is an error, so `observe` has to start before the crash.
+- `until=sctp.ended` ends when the application learns about the end of the association. A crash
+  after that is not noticed.
+- No other condition that depends on `observe` can be below the same `observe`.
+
+In a test with `check testobj crash`, the testobject reports to the diagtool
 before it ends on its own. If the control connection closes without such a report, it has
 crashed. A failed function call in the testobject is therefore an error of the test, not
 a crash. In all other tests, any unexpected end of the testobject is an error.
@@ -191,10 +267,6 @@ SSN 0, and again after a reset of the stream.
 - `ssn=` sets the number of this message, the next ones continue from there.
 - `unordered=on` sends an unordered message. The receiver delivers it without waiting for
   others of the stream. It has a TSN, but no SSN, and does not count for the next ones.
-
-**The association ends too early.** `wait testobj sctp.message` without `or sctp.ended` then
-ends the run with an error. With it, the test goes on and the conditions decide. Use it only
-if the end of the association is a possible effect of the bug.
 
 **Lost and abandoned messages.** `max_rtx` and `max_lifetime` need `ext=forward_tsn`. A
 message can only have one of them.
@@ -240,12 +312,12 @@ ones.
   `path`.
 - Below `stop diagtool`, `delay` or `drop`, the next `send testobj` needs a `sync` in
   between. While `connect diagtool` waits for path 2, the testobject can already send.
-- `before sctp.heartbeat` waits for a HEARTBEAT on *every* path, because each path has
-  its own ones. The one on the path that was used last comes a whole interval after the
-  message. HEARTBEATs on a stopped path count as well, although they are lost.
-- With `path`, it waits for the *second* HEARTBEAT on this path instead. The first one
-  may already have been due when the message was sent on the other path.
-- In both cases, the message itself counts on every path that works.
+- `observe diagtool until=sctp.heartbeat` ends with a HEARTBEAT on *every* path, because each
+  path has its own ones. The one on the path that was used last comes a whole interval after
+  the message. HEARTBEATs on a stopped path count as well, although they are lost.
+- With `path`, it ends with the *second* HEARTBEAT on this path instead. The first one may
+  already have been due when the message was sent on the other path.
+- In both cases, the message in `check` counts on every path that works.
 - Packets of different paths can overtake each other, as in a real network.
 
 Check that a correct implementation, no matter how it was fixed, does not fulfill the

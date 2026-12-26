@@ -34,7 +34,7 @@ A specification is a text file, `testspecs/<test>.ospec.txt`. Every test was mad
 one of the implementations, which is named in the header:
 
 ```
-sctpoutlier 1
+sctpoutlier 2
 test    handshake
 title   Smoke test of the association setup and shutdown
 testobj dcsctp

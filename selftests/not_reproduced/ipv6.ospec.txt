@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    ipv6
 title   Messages are delivered over IPv6
 testobj dcsctp
@@ -19,7 +19,8 @@ send    diagtool  sctp.data sid=0 as question
 send    testobj   sctp.message sid=0 as answer
 sync    answered
 
-check   diagtool  no sctp.data of=answer before sctp.heartbeat   # the answer was not sent
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data of=answer   # the answer was not sent
 
-wait    testobj   sctp.message of=question or sctp.ended
-check   testobj   no sctp.message of=question                    # the question was not delivered
+observe testobj   until=sctp.ended
+check   testobj   no sctp.message of=question   # the question was not delivered

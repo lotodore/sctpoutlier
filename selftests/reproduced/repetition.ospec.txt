@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    repetition
 title   A lost message is retransmitted
 testobj dcsctp
@@ -19,4 +19,5 @@ sync    ready
 send    testobj   sctp.message sid=0 as lost
 wait    diagtool  sctp.data of=lost
 
-check   diagtool  sctp.data rtx of=lost before sctp.heartbeat   # the message was sent again
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx of=lost   # the message was sent again

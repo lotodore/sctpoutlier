@@ -44,7 +44,8 @@ else, including the number of lines. The rules also apply to the files in `base/
   `while (true)` or `loop`.
 - Buffer sizes and other numbers are named constants. The code checks explicitly
   that data fits, and never continues with truncated data.
-- No fixed delays, wait for an event.
+- No fixed delays, wait for an event. The only exception is `observe`, where the
+  specification sets the time.
 - Only local addresses: 127.0.0.1, and 127.0.0.2 or ::1 if the specification says so. No
   files, no environment variables, no other processes, no dependencies except the
   implementation under test, pthread and the standard library of the language. No `unsafe`

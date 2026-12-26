@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    abandoned
 title   The statements about lost and abandoned messages, with names as long as possible
 testobj dcsctp
@@ -20,5 +20,10 @@ send    testobj   sctp.message sid=0 max_rtx=0 as unreliable_message01
 wait    testobj   sctp.send_failed
 send    testobj   sctp.message sid=0 as substitute_message01
 
+wait    diagtool  sctp.data of=unreliable_message01
+observe diagtool  for=1500ms
+check   diagtool  no sctp.forward_tsn of=unreliable_message01                              # the message was not skipped
+wait    diagtool  sctp.forward_tsn of=unreliable_message01
 check   diagtool  sctp.forward_tsn of=unreliable_message01 ssn!=unreliable_message01.ssn   # the sequence number was not reported
-check   testobj   crash before sctp.data of=substitute_message01                           # the testobject has crashed
+observe diagtool  until=sctp.data of=substitute_message01
+check   testobj   crash                                                                    # the testobject has crashed

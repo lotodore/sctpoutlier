@@ -233,6 +233,12 @@ impl Chunk {
         }
     }
 
+    /// Whether this is a FORWARD-TSN that skips the DATA with this TSN.
+    fn skips(&self, tsn: u32) -> bool {
+        let is_included = self.tsn().wrapping_sub(tsn) < u32::MAX / 2;
+        self.kind == FORWARD_TSN && is_included
+    }
+
     /// Returns the entries of a FORWARD-TSN: every stream with abandoned messages and
     /// the last SSN to skip there.
     fn skipped_streams(&self) -> Vec<[u16; 2]> {
@@ -294,10 +300,6 @@ pub struct Diagtool {
     started: Instant,
     /// All chunks received so far.
     received: Vec<Chunk>,
-//# if arrival_times
-    /// When each of them has arrived, in the same order.
-    received_at: Vec<Instant>,
-//# end
     /// How many of them had arrived when the test last sent something.
     received_before_send: usize,
     /// Everything the testobject has reported so far.
@@ -445,9 +447,6 @@ impl Diagtool {
 //# end
             started: Instant::now(),
             received: vec![],
-//# if arrival_times
-            received_at: vec![],
-//# end
             received_before_send: 0,
             reports: vec![],
             peer_tag: 0,
@@ -820,129 +819,43 @@ impl Diagtool {
         Ok(message.tsn())
     }
 
-//# if paths
-    /// Whether DATA with the given text has arrived or does so before the next
-    /// HEARTBEAT on each path.
-    ///
-    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
-    /// anything else there for some time. This shows that it had nothing to send,
-    /// without a fixed time to wait for.
-    pub fn is_sent_before_heartbeat(&mut self, text: &str) -> Result<bool, String> {
-        let already_sent = self.received.iter().any(|c| c.is_message(text));
-        if already_sent {
-            return Ok(true);
-        }
-        let number_of_paths = self.sockets.len();
-        let mut idle_paths = BTreeSet::new();
-        let next = self.find_chunk(self.received.len(), TIMEOUT, |c| {
-            if c.kind == HEARTBEAT {
-                idle_paths.insert(c.path);
-            }
-            c.is_message(text) || idle_paths.len() == number_of_paths
-        })?;
-        let next = next.ok_or(format!("timeout, neither DATA \"{text}\" nor a HEARTBEAT"))?;
-        Ok(next.kind == DATA)
+    /// Whether DATA with the given text has arrived so far.
+    pub fn was_sent(&self, text: &str) -> bool {
+        self.received.iter().any(|c| c.is_message(text))
     }
 
-    /// Whether DATA with the given text has arrived on any path, or does so before the
-    /// second HEARTBEAT on the given one.
-    ///
-    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
-    /// anything else there for some time. The first one may already have been due when
-    /// the message was sent on another path. Before the second one, there was enough
-    /// time to change the path.
-    pub fn is_sent_before_second_heartbeat(
-        &mut self,
-        text: &str,
-        path: usize,
-    ) -> Result<bool, String> {
-        let already_sent = self.received.iter().any(|c| c.is_message(text));
-        if already_sent {
-            return Ok(true);
-        }
-        let mut heartbeats = 0;
-        let next = self.find_chunk(self.received.len(), TIMEOUT, |c| {
-            if c.kind == HEARTBEAT && c.path == path {
-                heartbeats += 1;
-            }
-            c.is_message(text) || heartbeats == 2
-        })?;
-        let next = next.ok_or(format!(
-            "timeout, neither DATA \"{text}\" nor two HEARTBEATs"
-        ))?;
-        Ok(next.kind == DATA)
+    /// Waits for a FORWARD-TSN for the DATA with this TSN. It tells the receiver not to
+    /// wait for this DATA any longer, because it has been abandoned.
+    pub fn wait_forward_tsn(&mut self, tsn: u32) -> Result<(), String> {
+        let skip = self.find_chunk(0, TIMEOUT, |c| c.skips(tsn))?;
+        skip.ok_or("timeout, no FORWARD-TSN")?;
+        Ok(())
     }
-//# else
-    /// Whether DATA with the given text has arrived or does so before the next
-    /// HEARTBEAT.
-    ///
-    /// An SCTP implementation sends a HEARTBEAT when it has not sent anything else for
-    /// some time. This shows that it had nothing to send, without a fixed time to wait
-    /// for.
-    pub fn is_sent_before_heartbeat(&mut self, text: &str) -> Result<bool, String> {
-        let already_sent = self.received.iter().any(|c| c.is_message(text));
-        if already_sent {
-            return Ok(true);
+
+    /// Whether a FORWARD-TSN for the DATA with this TSN has arrived so far. It tells the
+    /// receiver not to wait for this DATA any longer, because it has been abandoned.
+    pub fn was_skipped(&self, tsn: u32) -> bool {
+        self.received.iter().any(|c| c.skips(tsn))
+    }
+
+    /// Whether the FORWARD-TSN for the DATA with this TSN contains the stream and the SSN
+    /// of this DATA, which the receiver needs to go on with the next message.
+    pub fn was_skipped_with_its_ssn(&self, tsn: u32) -> bool {
+        let mut chunks = self.received.iter();
+        let message = chunks.find(|c| c.kind == DATA && c.tsn() == tsn);
+        let skip = self.received.iter().find(|c| c.skips(tsn));
+        match (message, skip) {
+            (Some(message), Some(skip)) => skip.skipped_streams().contains(&message.sid_and_ssn()),
+            _ => false,
         }
-        let next = self.find_chunk(self.received.len(), TIMEOUT, |c| {
-            c.is_message(text) || c.kind == HEARTBEAT
-        })?;
-        let next = next.ok_or(format!("timeout, neither DATA \"{text}\" nor a HEARTBEAT"))?;
-        Ok(next.kind == DATA)
+    }
+
+//# if crash
+    /// Whether the testobject has crashed so far.
+    pub fn has_crashed(&self) -> bool {
+        self.testobject_crashed
     }
 //# end
-
-    /// Waits until the testobject abandons the DATA with the given text. Returns
-    /// whether the FORWARD-TSN contains the stream and the SSN of this DATA, which
-    /// the receiver needs to go on with the next message.
-    pub fn is_skipped_with_its_ssn(&mut self, text: &str) -> Result<bool, String> {
-        let message = self.find_chunk(0, TIMEOUT, |c| c.is_message(text))?;
-        let message = message.ok_or(format!("timeout, no DATA \"{text}\""))?;
-        let skip = self.find_chunk(0, TIMEOUT, |c| {
-            let is_included = c.tsn().wrapping_sub(message.tsn()) < u32::MAX / 2;
-            c.kind == FORWARD_TSN && is_included
-        })?;
-        let skip = skip.ok_or(format!("timeout, no FORWARD-TSN for \"{text}\""))?;
-        Ok(skip.skipped_streams().contains(&message.sid_and_ssn()))
-    }
-
-    /// Waits until the testobject abandons the DATA with the given text. Returns
-    /// whether the FORWARD-TSN, which tells the receiver not to wait for this DATA any
-    /// longer, arrives at least `delay` after the first transmission of the DATA.
-    pub fn is_skipped_late(&mut self, text: &str, delay: Duration) -> Result<bool, String> {
-        let tsn = self.wait_message(text)?;
-        let sent_at = self.wait_arrival_time("DATA", |c| c.kind == DATA && c.tsn() == tsn)?;
-        let skip = format!("FORWARD-TSN for \"{text}\"");
-        let skipped_at = self.wait_arrival_time(&skip, |c| {
-            let is_included = c.tsn().wrapping_sub(tsn) < u32::MAX / 2;
-            c.kind == FORWARD_TSN && is_included
-        })?;
-        Ok(skipped_at - sent_at >= delay)
-    }
-
-    /// Waits for a chunk and returns when it has arrived, which may have been long
-    /// before this function is called. `name` is for the error message.
-    fn wait_arrival_time(
-        &mut self,
-        name: &str,
-        matches: impl Fn(&Chunk) -> bool,
-    ) -> Result<Instant, String> {
-        self.find_chunk(0, TIMEOUT, &matches)?;
-        let index = self.received.iter().position(matches);
-        let index = index.ok_or(format!("timeout, no {name}"))?;
-        Ok(self.received_at[index])
-    }
-
-    /// Whether the testobject crashes before DATA with the given text arrives.
-    pub fn crashes_before(&mut self, text: &str) -> Result<bool, String> {
-        // Waiting fails if the testobject ends, but not every end is a crash.
-        let message = self.wait_message(text);
-        if self.testobject_crashed {
-            return Ok(true);
-        }
-        message?;
-        Ok(false)
-    }
 
     /// Waits until the DATA with this TSN has been retransmitted `times` times.
     pub fn wait_retransmissions(&mut self, tsn: u32, times: u32) -> Result<(), String> {
@@ -957,148 +870,16 @@ impl Diagtool {
         Ok(())
     }
 
-//# if paths
-    /// Whether the DATA with this TSN is retransmitted before the testobject sends
-    /// a HEARTBEAT on each path, which shows that it had nothing to send. Only
-    /// HEARTBEATs after the original DATA count.
-    pub fn is_retransmitted_before_heartbeat(&mut self, tsn: u32) -> Result<bool, String> {
-        let number_of_paths = self.sockets.len();
-        let mut copies = 0; // including the original
-        let mut idle_paths = BTreeSet::new();
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            if copies == 1 && c.kind == HEARTBEAT {
-                idle_paths.insert(c.path);
-            }
-            copies > 1 || idle_paths.len() == number_of_paths
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
-        Ok(next.kind == DATA)
+    /// Whether the DATA with this TSN has been retransmitted at least `times` times so far.
+    pub fn was_retransmitted(&self, tsn: u32, times: usize) -> bool {
+        let chunks = self.received.iter();
+        let copies = chunks.filter(|c| c.kind == DATA && c.tsn() == tsn).count();
+        copies > times // because the original counts as well
     }
-
-    /// Whether the DATA with this TSN is retransmitted on any path before the second
-    /// HEARTBEAT on the given one. Only HEARTBEATs after the original DATA count.
-    ///
-    /// The first one may already have been due when the DATA was sent on another path.
-    /// Before the second one, there was enough time to change the path.
-    pub fn is_retransmitted_before_second_heartbeat(
-        &mut self,
-        tsn: u32,
-        path: usize,
-    ) -> Result<bool, String> {
-        let mut copies = 0; // including the original
-        let mut heartbeats = 0;
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            if copies == 1 && c.kind == HEARTBEAT && c.path == path {
-                heartbeats += 1;
-            }
-            copies > 1 || heartbeats == 2
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor two HEARTBEATs")?;
-        Ok(next.kind == DATA)
-    }
-
-    /// Whether the DATA with this TSN is retransmitted `times` times before the
-    /// testobject sends a HEARTBEAT on each path, which shows that it had nothing to
-    /// send. Only HEARTBEATs after retransmission number `times` - 1 count.
-    pub fn is_retransmitted_again_before_heartbeat(
-        &mut self,
-        tsn: u32,
-        times: u32,
-    ) -> Result<bool, String> {
-        let number_of_paths = self.sockets.len();
-        let mut copies = 0; // including the original
-        let mut idle_paths = BTreeSet::new();
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            if copies == times && c.kind == HEARTBEAT {
-                idle_paths.insert(c.path);
-            }
-            copies > times || idle_paths.len() == number_of_paths
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
-        Ok(next.kind == DATA)
-    }
-
-    /// Whether the DATA with this TSN is retransmitted `times` times on any path before
-    /// the second HEARTBEAT on the given one. Only HEARTBEATs after retransmission number
-    /// `times` - 1 count.
-    ///
-    /// The first one may already have been due when the DATA was sent on another path.
-    /// Before the second one, there was enough time to change the path.
-    pub fn is_retransmitted_again_before_second_heartbeat(
-        &mut self,
-        tsn: u32,
-        times: u32,
-        path: usize,
-    ) -> Result<bool, String> {
-        let mut copies = 0; // including the original
-        let mut heartbeats = 0;
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            if copies == times && c.kind == HEARTBEAT && c.path == path {
-                heartbeats += 1;
-            }
-            copies > times || heartbeats == 2
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor two HEARTBEATs")?;
-        Ok(next.kind == DATA)
-    }
-//# else
-    /// Whether the DATA with this TSN is retransmitted before the testobject sends
-    /// a HEARTBEAT, which shows that it had nothing to send. Earlier HEARTBEATs do
-    /// not count, only those after the original DATA.
-    pub fn is_retransmitted_before_heartbeat(&mut self, tsn: u32) -> Result<bool, String> {
-        let mut copies = 0; // including the original
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            copies > 1 || (copies == 1 && c.kind == HEARTBEAT)
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
-        Ok(next.kind == DATA)
-    }
-
-    /// Whether the DATA with this TSN is retransmitted `times` times before the
-    /// testobject sends a HEARTBEAT, which shows that it had nothing to send. Earlier
-    /// HEARTBEATs do not count, only those after retransmission number `times` - 1.
-    pub fn is_retransmitted_again_before_heartbeat(
-        &mut self,
-        tsn: u32,
-        times: u32,
-    ) -> Result<bool, String> {
-        let mut copies = 0; // including the original
-        let next = self.find_chunk(0, TIMEOUT, |c| {
-            if c.kind == DATA && c.tsn() == tsn {
-                copies += 1;
-            }
-            copies > times || (copies == times && c.kind == HEARTBEAT)
-        })?;
-        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
-        Ok(next.kind == DATA)
-    }
-//# end
 
     /// Waits until the application has received the message with this text.
     pub fn wait_delivery(&mut self, text: &str) -> Result<(), String> {
         self.wait_report(&[&delivery_report(text)])?;
-        Ok(())
-    }
-
-    /// Waits until the application has received the message with this text, or until
-    /// the association has ended, so that it cannot be delivered any more.
-    pub fn wait_delivery_or_end(&mut self, text: &str) -> Result<(), String> {
-        self.wait_report(&[&delivery_report(text), "association ended"])?;
         Ok(())
     }
 
@@ -1130,6 +911,144 @@ impl Diagtool {
         writeln!(self.control, "sync {name}").map_err(text)?;
         self.wait_report(&[&format!("sync {name}")])?;
         Ok(())
+    }
+
+    /// Observes the testobject for this time. Ends earlier as soon as `is_decided` returns
+    /// true, because the rest of the time could not change the result any more.
+    pub fn observe_for(
+        &mut self,
+        time: Duration,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        self.observe(time, is_decided)?;
+        Ok(())
+    }
+
+//# if paths
+    /// Observes the testobject until it has sent a HEARTBEAT on each path, or until
+    /// `is_decided` returns true.
+    ///
+    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
+    /// anything else there for some time. This shows that it had nothing to send,
+    /// without a fixed time to wait for.
+    pub fn observe_until_heartbeat(
+        &mut self,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        let start = self.received.len();
+        let is_idle = |d: &Diagtool, path: usize| {
+            let mut chunks = d.received[start..].iter();
+            chunks.any(|c| c.kind == HEARTBEAT && c.path == path)
+        };
+        let all_idle = |d: &Diagtool| (1..=d.sockets.len()).all(|path| is_idle(d, path));
+        self.observe_until("HEARTBEAT", |d| is_decided(d) || all_idle(d))
+    }
+
+    /// Observes the testobject until it has sent two HEARTBEATs on the given path, or
+    /// until `is_decided` returns true.
+    ///
+    /// An SCTP implementation sends a HEARTBEAT on a path when it has not sent
+    /// anything else there for some time. The first one may already have been due when
+    /// something was sent on another path. Before the second one, there was enough
+    /// time to change the path.
+    pub fn observe_until_second_heartbeat(
+        &mut self,
+        path: usize,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        let start = self.received.len();
+        let is_idle = |d: &Diagtool| {
+            let chunks = d.received[start..].iter();
+            let heartbeats = chunks.filter(|c| c.kind == HEARTBEAT && c.path == path);
+            heartbeats.count() >= 2
+        };
+        self.observe_until("second HEARTBEAT", |d| is_decided(d) || is_idle(d))
+    }
+//# else
+    /// Observes the testobject until it sends a HEARTBEAT, or until `is_decided` returns
+    /// true.
+    ///
+    /// An SCTP implementation sends a HEARTBEAT when it has not sent anything else for
+    /// some time. This shows that it had nothing to send, without a fixed time to wait
+    /// for.
+    pub fn observe_until_heartbeat(
+        &mut self,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        let start = self.received.len();
+        let is_idle = |d: &Diagtool| d.received[start..].iter().any(|c| c.kind == HEARTBEAT);
+        self.observe_until("HEARTBEAT", |d| is_decided(d) || is_idle(d))
+    }
+//# end
+
+    /// Observes the testobject until DATA with the given text arrives, or until
+    /// `is_decided` returns true.
+    pub fn observe_until_message(
+        &mut self,
+        text: &str,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        self.observe_until(&format!("DATA \"{text}\""), |d| {
+            is_decided(d) || d.was_sent(text)
+        })
+    }
+
+    /// Observes the testobject until its application has received the message with this
+    /// text, or until `is_decided` returns true.
+    pub fn observe_until_delivery(
+        &mut self,
+        text: &str,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        self.observe_until(&format!("delivery of \"{text}\""), |d| {
+            is_decided(d) || d.was_delivered(text)
+        })
+    }
+
+    /// Observes the testobject until its association has ended, so that nothing can be
+    /// delivered any more, or until `is_decided` returns true.
+    pub fn observe_until_end(
+        &mut self,
+        is_decided: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        let has_ended = |d: &Diagtool| d.reports.iter().any(|r| r == "association ended");
+        self.observe_until("end of the association", |d| is_decided(d) || has_ended(d))
+    }
+
+    /// Handles everything that arrives until `is_over` returns true. It is an error if this
+    /// does not happen in time. `event` is for the error message.
+    fn observe_until(
+        &mut self,
+        event: &str,
+        is_over: impl Fn(&Diagtool) -> bool,
+    ) -> Result<(), String> {
+        match self.observe(TIMEOUT, is_over)? {
+            true => Ok(()),
+            false => Err(format!("timeout, no {event}")),
+        }
+    }
+
+    /// Handles everything that arrives until `is_over` returns true. Returns false if
+    /// this does not happen within the given time.
+    fn observe(
+        &mut self,
+        time: Duration,
+        is_over: impl Fn(&Diagtool) -> bool,
+    ) -> Result<bool, String> {
+        let deadline = Instant::now() + time;
+        let mut time_left = true;
+        while time_left && !is_over(self) {
+//# if crash
+            let event = self.process_event(deadline);
+            // The end of the testobject is an error, unless the test looks for it.
+            if !is_over(self) {
+                time_left = event?;
+            }
+//# else
+            time_left = self.process_event(deadline)?;
+//# end
+        }
+        Ok(time_left)
     }
 
     /// Waits for the next packet or report and handles it. Returns false if there
@@ -1195,9 +1114,6 @@ impl Diagtool {
                 // It gets no answer, but still shows that the testobject is idle.
                 if chunk.kind == HEARTBEAT {
                     self.received.push(chunk);
-//# if arrival_times
-                    self.received_at.push(Instant::now());
-//# end
                 }
             }
             return Ok(());
@@ -1266,9 +1182,6 @@ impl Diagtool {
         }
 //# end
         self.received.extend(chunks);
-//# if arrival_times
-        self.received_at.resize(self.received.len(), Instant::now());
-//# end
         Ok(())
     }
 

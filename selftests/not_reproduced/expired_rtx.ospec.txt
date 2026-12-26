@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    expired_rtx
 title   A message is retransmitted although its lifetime is over
 testobj dcsctp
@@ -20,4 +20,5 @@ sync    ready
 send    testobj   sctp.message sid=0 max_lifetime=sctp.rto/4 as limited
 wait    diagtool  sctp.data of=limited
 
-check   diagtool  sctp.data rtx of=limited before sctp.heartbeat   # the message was sent again
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx of=limited   # the message was sent again

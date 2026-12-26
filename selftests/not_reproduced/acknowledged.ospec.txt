@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    acknowledged
 title   Everything is acknowledged in the end
 testobj dcsctp

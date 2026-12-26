@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    delivery
 title   Messages are delivered before and after a stream reset
 testobj dcsctp
@@ -24,8 +24,7 @@ send    diagtool  sctp.reconfig out_reset sids=0 last_tsn=second.tsn as reset1
 wait    diagtool  sctp.reconfig_resp req=reset1.seq result=performed
 
 send    diagtool  sctp.data sid=0 ssn=0 as fresh
-wait    testobj   sctp.message of=fresh or sctp.ended
-
+observe testobj   until=sctp.ended
 check   testobj   no sctp.message of=fresh   # the message after the reset is missing
 
 close   diagtool  sctp.shutdown

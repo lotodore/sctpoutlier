@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    missing_ssn
 title   A message is not delivered as long as an earlier one is missing
 testobj dcsctp
@@ -18,6 +18,5 @@ send    diagtool  sctp.data sid=1 ssn=1 as early
 # A message on another stream is not affected. The application receives it, although
 # it was sent later.
 send    diagtool  sctp.data sid=0 as other
-wait    testobj   sctp.message of=other
-
+observe testobj   until=sctp.message of=other
 check   testobj   no sctp.message of=early   # the message has to wait for the one before

@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    early_forward_tsn
 title   A message is abandoned as soon as later messages have arrived
 testobj dcsctp
@@ -8,10 +8,8 @@ testobj dcsctp
 # the gap. Every correct SCTP implementation then abandons the first message and sends a
 # FORWARD-TSN at once, long before the retransmission timeout (RTO) expires.
 #
-# Nothing follows the last message, so it is only abandoned after this timeout. The
-# diagtool waits for that first and has to remember when the FORWARD-TSN for the first
-# message arrived. One condition is fulfilled, the other one is not, and the result is
-# always NOT REPRODUCED.
+# Nothing follows the last message, so it is only abandoned after this timeout. One
+# condition is fulfilled, the other one is not, and the result is always NOT REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.rto=2s
@@ -26,5 +24,9 @@ send    testobj   sctp.message sid=0 max_rtx=0 as first
 send    testobj   sctp.message sid=0 count=3 as later
 send    testobj   sctp.message sid=0 max_rtx=0 as last
 
-check   diagtool  sctp.forward_tsn of=last delay>=sctp.rto/2    # the last message was abandoned after the timeout
-check   diagtool  sctp.forward_tsn of=first delay>=sctp.rto/2   # the first one as well
+# The time ends long before the RTO, but long after the FORWARD-TSN for the first message.
+wait    diagtool  sctp.data of=first
+wait    diagtool  sctp.data of=last
+observe diagtool  for=sctp.rto/2
+check   diagtool  no sctp.forward_tsn of=last    # the last message has not been abandoned yet
+check   diagtool  no sctp.forward_tsn of=first   # the first one has not been abandoned either

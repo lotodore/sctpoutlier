@@ -55,7 +55,6 @@ fn applies(case: &str, spec: &Spec) -> bool {
             applies("gaps") || applies("paths") || any(|a| matches!(a, SendData { hold: true, .. }))
         }
         "receives_data_in_order" => applies("receives_data") && !applies("gaps"),
-        "arrival_times" => any(|a| matches!(a, CheckSkippedLate { .. })),
         // SACKs of the diagtool
         "sack_path" => applies("receives_data") && applies("paths"),
         "set_sack" => any(|a| matches!(a, SetSack(_))),
@@ -66,7 +65,7 @@ fn applies(case: &str, spec: &Spec) -> bool {
         "sack_without_catch_up" => applies("sack_never") || applies("sack_after_rtx"),
         // The rest of the diagtool
         "checks" => any(Action::is_check),
-        "crash" => any(|a| matches!(a, CheckCrash(_))),
+        "crash" => any(|a| *a == CheckCrash),
         "log_off" => spec.statements().any(|s| !s.log),
         // The testobject
         "sync" => any(|a| matches!(a, Sync(_))),
@@ -485,7 +484,7 @@ mod tests {
     use super::*;
 
     fn spec() -> Spec {
-        let text = "sctpoutlier 1\ntest small\ntitle Small\ntestobj dcsctp\n\
+        let text = "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\n\
                     setup testobj role=server\nsetup diagtool sctp.init streams=1\n\
                     connect diagtool\nsync a\n";
         Spec::parse(text).unwrap()

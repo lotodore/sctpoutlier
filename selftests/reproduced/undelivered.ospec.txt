@@ -1,0 +1,21 @@
+sctpoutlier 2
+test    undelivered
+title   A message is not delivered while nothing else happens
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool skips a sequence number (SSN). Every
+# correct SCTP implementation acknowledges the message, but has to wait for the missing
+# one. The condition is fulfilled and the result is always REPRODUCED.
+
+setup   testobj   role=server
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+# The first message has SSN 1, but SSN 0 is never sent.
+send    diagtool  sctp.data sid=0 ssn=1 as early
+wait    diagtool  sctp.sack cum_tsn>=early.tsn
+
+# No other message is sent that could show that this one is missing.
+observe diagtool  for=1s
+check   testobj   no sctp.message of=early   # the message has to wait for the one before

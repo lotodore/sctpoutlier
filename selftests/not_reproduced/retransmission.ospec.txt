@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    retransmission
 title   An unacknowledged message is retransmitted
 testobj dcsctp
@@ -18,4 +18,5 @@ stop    diagtool  sctp.sack
 send    testobj   sctp.message sid=0 as repeated
 wait    diagtool  sctp.data of=repeated
 
-check   diagtool  no sctp.data rtx of=repeated before sctp.heartbeat   # the message was not sent again
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=repeated   # the message was not sent again

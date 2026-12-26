@@ -122,7 +122,7 @@ mod tests {
     use super::*;
 
     fn spec() -> Spec {
-        let text = "sctpoutlier 1\ntest small\ntitle Small {test}\ntestobj dcsctp\n\
+        let text = "sctpoutlier 2\ntest small\ntitle Small {test}\ntestobj dcsctp\n\
                     setup testobj role=server\nsetup diagtool sctp.init streams=1\n\
                     connect diagtool\n";
         Spec::parse(text).unwrap()
@@ -154,7 +154,7 @@ mod tests {
         let commit = "47da144588680d084d8b3774320d5ac791fbf2be";
         let readme = |version: &str, made_for: Stack, stack| {
             let text = format!(
-                "sctpoutlier 1\ntest small\ntitle Small\naffected {version}\ntestobj {made_for}\n\
+                "sctpoutlier 2\ntest small\ntitle Small\naffected {version}\ntestobj {made_for}\n\
                  setup testobj role=server\nsetup diagtool sctp.init streams=1\n\
                  connect diagtool\n"
             );

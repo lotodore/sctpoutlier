@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    unexpected_result
 title   A stream reset is performed, although the test expects otherwise
 testobj dcsctp

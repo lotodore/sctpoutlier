@@ -1,0 +1,24 @@
+sctpoutlier 2
+test    abandoned_after_rto
+title   A message is abandoned while the diagtool observes the testobject
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. A message must not be retransmitted, and it is
+# lost. Nothing follows, so an SCTP implementation only notices this when the
+# retransmission timeout (RTO) expires, and sends a FORWARD-TSN then. The diagtool
+# observes this for longer than the RTO. The condition is not fulfilled and the result is
+# always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=500ms
+
+setup   diagtool  sctp.init ext=forward_tsn streams=1
+connect diagtool
+
+drop    diagtool  sctp.data of=lost
+send    testobj   sctp.message sid=0 max_rtx=0 as lost
+
+# If this ended too early, the FORWARD-TSN would be missing.
+wait    diagtool  sctp.data of=lost
+observe diagtool  for=4*sctp.rto
+check   diagtool  no sctp.forward_tsn of=lost   # the lost message has not been abandoned

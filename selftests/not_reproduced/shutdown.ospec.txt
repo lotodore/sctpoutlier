@@ -1,0 +1,20 @@
+sctpoutlier 2
+test    shutdown
+title   The association is ended with a SHUTDOWN
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool sends a message and then ends the
+# association. Every correct SCTP implementation answers the SHUTDOWN and does not crash.
+# The condition is not fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+send    diagtool  sctp.data sid=0 as last
+wait    diagtool  sctp.sack cum_tsn>=last.tsn
+
+close   diagtool  sctp.shutdown
+observe testobj   until=sctp.ended
+check   testobj   crash   # the testobject has crashed

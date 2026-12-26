@@ -21,7 +21,7 @@ use nom::multi::separated_list1;
 use nom::sequence::{delimited, pair, preceded, separated_pair, terminated};
 use nom::{IResult, Parser};
 
-pub const DSL_VERSION: u32 = 1;
+pub const DSL_VERSION: u32 = 2;
 
 /// Names become identifiers and message texts. The limit keeps lines short.
 const MAX_NAME_LENGTH: usize = 20;
@@ -33,6 +33,7 @@ const MAX_DROPPED_MESSAGES: usize = 2;
 /// the same value as `TIMEOUT`.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MISSING_ROLE: &str = "`setup testobj role=server` is missing";
+const CHECK_AFTER_OBSERVATION: &str = "`observe` needs a `check` directly below it that depends on what was observed. For anything that has to happen, use `wait`";
 const SEND_AFTER_ABANDONMENT: &str = "`wait testobj sctp.send_failed` needs a `send testobj sctp.message` without `count`, `max_rtx` and `max_lifetime` directly below it";
 /// Names that already have a meaning in the generated Rust code.
 const RESERVED_NAMES: &[&str] = &[
@@ -187,7 +188,7 @@ pub struct Statement {
     pub action: Action,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     // setup testobj
     /// The testobject waits for the association, the diagtool establishes it.
@@ -227,6 +228,8 @@ pub enum Action {
         last: String,
     },
     SetSack(Sack),
+    /// Wait until the FORWARD-TSN that skips the named message has arrived.
+    WaitSkipped(String),
     /// Treat the first transmission of these messages of the testobject as lost.
     Drop(Vec<String>),
     /// Treat everything that arrives on this path as lost.
@@ -264,46 +267,50 @@ pub enum Action {
     WaitAcknowledged,
     /// Wait until the stack reports that it has abandoned a message.
     WaitAbandoned,
-    WaitDelivery {
-        name: String,
-        or_end: bool,
-    },
+    WaitDelivery(String),
     // both
+    /// Go on receiving and answering packets, and let the conditions below decide with
+    /// what has happened.
+    Observe(Observation),
     Sync(String),
     // Conditions that have to be true for the bug to count as reproduced.
     CheckResetResult {
         reset: String,
         expected: ResetResult,
     },
+    /// The application has not received the message.
     CheckNotDelivered(String),
-    /// The message is not sent before the next HEARTBEAT on every path, or before the
-    /// second one on the given path.
-    CheckNotSent {
-        name: String,
-        path: Option<usize>,
-    },
-    /// The message is not retransmitted before these HEARTBEATs.
-    CheckNotRetransmitted {
-        name: String,
-        path: Option<usize>,
-    },
-    /// The opposite: the message is retransmitted at least this often before these
-    /// HEARTBEATs.
+    /// The message has not been sent.
+    CheckNotSent(String),
+    /// The message has not been retransmitted.
+    CheckNotRetransmitted(String),
+    /// The opposite: the message has been retransmitted at least this often.
     CheckRetransmitted {
         name: String,
         times: u32,
-        path: Option<usize>,
     },
     CheckUnacknowledged,
     /// The FORWARD-TSN that skips the message does not contain its SSN.
     CheckSkippedSsn(String),
-    /// The FORWARD-TSN that skips the message arrives at least this long after it.
-    CheckSkippedLate {
-        name: String,
-        delay: Time,
-    },
-    /// The testobject crashes before the message arrives.
-    CheckCrash(String),
+    /// No FORWARD-TSN that skips the message has arrived.
+    CheckNotSkipped(String),
+    /// The testobject has crashed.
+    CheckCrash,
+}
+
+/// When an observation ends, unless the conditions below it are certain earlier.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Observation {
+    /// When this time has passed.
+    For(Time),
+    /// After the next HEARTBEAT on every path, or after the second one on the given path.
+    Heartbeat { path: Option<usize> },
+    /// When this message of the testobject arrives.
+    Message(String),
+    /// When the application has received this message of the diagtool.
+    Delivery(String),
+    /// When the association has ended for the testobject.
+    End,
 }
 
 /// An extension of SCTP the diagtool announces.
@@ -372,13 +379,26 @@ impl Action {
             self,
             Self::CheckResetResult { .. }
                 | Self::CheckNotDelivered(_)
-                | Self::CheckNotSent { .. }
-                | Self::CheckNotRetransmitted { .. }
+                | Self::CheckNotSent(_)
+                | Self::CheckNotRetransmitted(_)
                 | Self::CheckRetransmitted { .. }
                 | Self::CheckUnacknowledged
                 | Self::CheckSkippedSsn(_)
-                | Self::CheckSkippedLate { .. }
-                | Self::CheckCrash(_)
+                | Self::CheckNotSkipped(_)
+                | Self::CheckCrash
+        )
+    }
+
+    /// Whether this is a condition that depends on the `observe` above it.
+    pub fn needs_observation(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckNotDelivered(_)
+                | Self::CheckNotSent(_)
+                | Self::CheckNotRetransmitted(_)
+                | Self::CheckRetransmitted { .. }
+                | Self::CheckNotSkipped(_)
+                | Self::CheckCrash
         )
     }
 
@@ -390,7 +410,8 @@ impl Action {
             | Self::Flood { .. }
             | Self::WaitAcknowledged
             | Self::WaitAbandoned
-            | Self::WaitDelivery { .. }
+            | Self::WaitDelivery(_)
+            | Self::Observe(Observation::Delivery(_) | Observation::End)
             | Self::Sync(_)
             | Self::CheckUnacknowledged => true,
             other => other.is_setup(),
@@ -737,8 +758,6 @@ struct State {
     stopped_path: Option<usize>,
     /// Whether SACKs have been stopped or delayed.
     sack_changed: bool,
-    /// Whether SACKs have been delayed by a fixed time. The diagtool sleeps then.
-    sack_delayed: bool,
     /// How many retransmissions of a message of the testobject the diagtool has waited
     /// for.
     retransmitted: HashMap<String, u32>,
@@ -747,10 +766,12 @@ struct State {
     /// Names of the messages with `max_rtx` or `max_lifetime`, and how many of them
     /// are sent.
     unreliable: Vec<(String, u32)>,
+    /// Messages whose FORWARD-TSN the diagtool has waited for.
+    awaited_skips: HashSet<String>,
     /// Name of the message whose SSN in the FORWARD-TSN is checked.
     skipped: Option<String>,
-    /// Names of the messages for which the delay of the FORWARD-TSN is checked.
-    skipped_late: Vec<String>,
+    /// Names of the single messages with `max_rtx=0`.
+    never_retransmitted: HashSet<String>,
     /// Whether the testobject waits for an abandoned message. usrsctp hands all
     /// messages and events to a callback then, so that nothing else can wait.
     waits_for_abandonment: bool,
@@ -761,18 +782,25 @@ struct State {
     connected: bool,
     /// Next SSN of every stream used so far.
     next_ssn: HashMap<u16, u16>,
-    /// Messages of the diagtool that would have been reported by now if the
-    /// application had received them.
-    awaited: HashSet<String>,
     /// All messages of the diagtool, in the order in which they are sent.
     sent: Vec<String>,
     /// The testobject only reports messages from now on.
     only_receives: bool,
     /// Whether the statement before this one was a sync point.
     after_sync: bool,
+    /// The `observe` directly above this statement, with only conditions between them.
+    observation: Option<Observation>,
+    /// Whether no condition depends on it yet.
+    unused_observation: bool,
+    /// Whether it was directly below a sync point.
+    observed_after_sync: bool,
+    /// Whether the testobject may still have to do something before it reports messages.
+    testobject_busy: bool,
     /// Whether the diagtool has changed since the last sync point how it treats
     /// what it receives.
     changed_since_sync: bool,
+    /// All conditions so far.
+    checks: Vec<Action>,
     /// The testobject has ended, because it has answered the last question or
     /// because it may have crashed.
     ended: bool,
@@ -867,6 +895,32 @@ impl State {
             );
         }
         self.after_abandonment = action == Action::WaitAbandoned;
+        if action.needs_observation() {
+            self.unused_observation = false;
+        }
+        if action.is_check() {
+            ensure!(
+                !self.checks.contains(&action),
+                "the same condition is already checked above"
+            );
+            self.checks.push(action.clone());
+        } else {
+            ensure!(!self.unused_observation, CHECK_AFTER_OBSERVATION);
+            self.observation = match &action {
+                Action::Observe(observation) => Some(observation.clone()),
+                _ => None,
+            };
+            self.unused_observation = self.observation.is_some();
+        }
+        match action {
+            Action::Sync(_)
+            | Action::WaitDelivery(_)
+            | Action::Observe(Observation::Delivery(_) | Observation::End) => {
+                self.testobject_busy = false;
+            }
+            _ if action.is_setup() => {}
+            _ => self.testobject_busy |= action.concerns_testobject(),
+        }
         Ok((action, log))
     }
 
@@ -893,11 +947,7 @@ impl State {
                 "`check diagtool sctp.forward_tsn of={name}` needs exactly one message with `max_rtx` or `max_lifetime`, `{name}`"
             );
         }
-        // While the diagtool sleeps, it does not notice when something arrives.
-        ensure!(
-            self.skipped_late.is_empty() || !self.sack_delayed,
-            "`check diagtool sctp.forward_tsn` with `delay` cannot be combined with `delay diagtool sctp.sack by=<time>`"
-        );
+        ensure!(!self.unused_observation, CHECK_AFTER_OBSERVATION);
         Ok(())
     }
 
@@ -997,7 +1047,7 @@ impl State {
         args.finish()?;
         ensure!(
             !self.only_receives,
-            "the testobject only reports messages after `wait testobj sctp.message`"
+            "the testobject only reports messages after `wait testobj sctp.message` or `check testobj no sctp.message`"
         );
         ensure!(
             self.syncs.insert((*name).to_owned()),
@@ -1010,7 +1060,7 @@ impl State {
     /// Everything the diagtool does except `setup` and `check`.
     fn diagtool(&mut self, verb: &str, items: &[Item], log: &mut bool) -> Result<Action> {
         let mut args = match verb {
-            "connect" | "release" => Args::of_verb(verb, items),
+            "connect" | "release" | "observe" => Args::of_verb(verb, items),
             // stop diagtool path=1
             "stop" | "resume" if matches!(items, [Item::Field { key: "path", .. }, ..]) => {
                 Args::of_verb("path", items)
@@ -1035,6 +1085,10 @@ impl State {
                 );
                 self.connected = true;
                 Action::Connect
+            }
+            ("observe", _) => {
+                self.observed_after_sync = self.after_sync;
+                Action::Observe(self.diagtool_observation(&mut args)?)
             }
             ("send" | "hold", "sctp.data") => {
                 let name = self.new_name(&mut args)?;
@@ -1115,10 +1169,7 @@ impl State {
                     Sack::Never
                 } else {
                     match (args.optional("by")?, args.optional("until")?) {
-                        (Some(time), None) => {
-                            self.sack_delayed = true;
-                            Sack::After(self.time("by", time)?)
-                        }
+                        (Some(time), None) => Sack::After(self.time("by", time)?),
                         (None, Some("rtx")) => Sack::AfterRetransmission,
                         _ => bail!("`delay diagtool sctp.sack` needs `by=<time>` or `until=rtx`"),
                     }
@@ -1155,6 +1206,42 @@ impl State {
         };
         args.finish()?;
         Ok(action)
+    }
+
+    /// When `observe diagtool` ends.
+    fn diagtool_observation(&self, args: &mut Args) -> Result<Observation> {
+        Ok(match (args.optional("for")?, args.optional("until")?) {
+            (Some(time), None) => {
+                // The messages of a flood could keep the diagtool busy without an end.
+                if let Some(sync) = &self.open_sync {
+                    bail!("`observe diagtool for={time}` must be below `sync {sync}`");
+                }
+                let time = self.time("for", time)?;
+                let duration = self.duration_of(time);
+                ensure!(
+                    duration.as_millis() > 0 && duration <= TIMEOUT,
+                    "`for` must be at least 1ms and at most {}s, like the timeout",
+                    TIMEOUT.as_secs()
+                );
+                Observation::For(time)
+            }
+            (None, Some("sctp.heartbeat")) => {
+                ensure!(
+                    self.options.contains("sctp.heartbeat"),
+                    "`until=sctp.heartbeat` needs `setup testobj sctp.heartbeat`"
+                );
+                let path = args.optional("path")?;
+                let path = path.map(|path| self.path(path)).transpose()?;
+                if let Some(path) = path {
+                    self.need_path(path)?;
+                }
+                Observation::Heartbeat { path }
+            }
+            (None, Some("sctp.data")) => Observation::Message(self.message(args.required("of")?)?),
+            _ => bail!(
+                "`observe diagtool` needs `for=<time>`, `until=sctp.heartbeat` or `until=sctp.data of=<name>`"
+            ),
+        })
     }
 
     fn diagtool_wait(&mut self, args: &mut Args) -> Result<Action> {
@@ -1200,6 +1287,17 @@ impl State {
                     path,
                 }
             }
+            "sctp.forward_tsn" => {
+                let name = self.message(args.required("of")?)?;
+                ensure!(
+                    self.unreliable.iter().any(|(other, _)| *other == name),
+                    "`{name}` needs `max_rtx` or `max_lifetime`, otherwise it is never abandoned"
+                );
+                self.names
+                    .insert(name.clone(), Named::Message { received: true });
+                self.awaited_skips.insert(name.clone());
+                Action::WaitSkipped(name)
+            }
             other => bail!("cannot wait for `{other}`"),
         })
     }
@@ -1208,6 +1306,7 @@ impl State {
     fn testobject(&mut self, verb: &str, items: &[Item]) -> Result<Action> {
         let mut args = match verb {
             "send" | "flood" | "wait" => Args::new(items)?,
+            "observe" => Args::of_verb(verb, items),
             _ => bail!("the testobject does not know the verb `{verb}`"),
         };
         let action = match (verb, args.command) {
@@ -1230,6 +1329,9 @@ impl State {
                     "`each` needs `count`"
                 );
                 self.receives |= each_acknowledged;
+                if limit == Some(Limit::Retransmissions(0)) && count.is_none() {
+                    self.never_retransmitted.insert(name.clone());
+                }
                 if limit.is_some() {
                     self.unreliable.push((name.clone(), count.unwrap_or(1)));
                 }
@@ -1278,20 +1380,23 @@ impl State {
             }
             ("wait", "sctp.message") => {
                 let name = self.sent_data(args.required("of")?)?;
-                let or_end = match args.word_pair("or") {
-                    None => false,
-                    Some("sctp.ended") => true,
-                    Some(other) => bail!("cannot wait for `{other}`"),
-                };
-                if or_end {
-                    self.awaited.insert(name.clone());
-                }
-                // Messages sent earlier would have been reported earlier.
-                let earlier = self.sent.iter().take_while(|sent| **sent != name);
-                self.awaited.extend(earlier.cloned());
                 self.only_receives = true;
                 self.receives = true;
-                Action::WaitDelivery { name, or_end }
+                Action::WaitDelivery(name)
+            }
+            ("observe", _) => {
+                let observation = match args.optional("until")? {
+                    Some("sctp.ended") => Observation::End,
+                    Some("sctp.message") => {
+                        Observation::Delivery(self.sent_data(args.required("of")?)?)
+                    }
+                    _ => bail!(
+                        "`observe testobj` needs `until=sctp.ended` or `until=sctp.message of=<name>`"
+                    ),
+                };
+                self.only_receives = true;
+                self.receives = true;
+                Action::Observe(observation)
             }
             (verb, other) => bail!("the testobject cannot `{verb}` `{other}`"),
         };
@@ -1368,35 +1473,42 @@ impl State {
 
     /// A condition the diagtool can evaluate from the packets it receives.
     fn check_diagtool(&mut self, items: &[Item]) -> Result<Action> {
-        // check diagtool no sctp.data rtx of=last before sctp.heartbeat
+        // check diagtool no sctp.data rtx of=last
         if let [Item::Word("no"), rest @ ..] = items {
             let mut args = Args::new(rest)?;
-            ensure!(args.command == "sctp.data", "expected `no sctp.data`");
+            // check diagtool no sctp.forward_tsn of=abandoned
+            if args.command == "sctp.forward_tsn" {
+                let name = self.message(args.required("of")?)?;
+                args.finish()?;
+                return self.check_not_skipped(name);
+            }
+            ensure!(
+                args.command == "sctp.data",
+                "expected `no sctp.data` or `no sctp.forward_tsn`"
+            );
             ensure!(
                 args.optional_with("rtx", ">=")?.is_none(),
                 "`no sctp.data` only knows `rtx` without a number"
             );
-            return self.check_before_heartbeat(args, false);
+            return self.check_sent(args, false);
         }
         let mut args = Args::new(items)?;
-        // check diagtool sctp.data rtx of=limited before sctp.heartbeat
+        // check diagtool sctp.data rtx of=limited
         if args.command == "sctp.data" {
-            return self.check_before_heartbeat(args, true);
+            return self.check_sent(args, true);
         }
+        // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
         if args.command == "sctp.forward_tsn" {
             let name = self.message(args.required("of")?)?;
-            // check diagtool sctp.forward_tsn of=abandoned delay>=sctp.rto/2
-            if let Some(delay) = args.optional_with("delay", ">=")? {
-                let delay = self.time("delay", delay)?;
-                args.finish()?;
-                return self.check_skipped_late(name, delay);
-            }
-            // check diagtool sctp.forward_tsn of=abandoned ssn!=abandoned.ssn
             ensure!(
                 args.required_with("ssn", "!=")?.strip_suffix(".ssn") == Some(&name),
                 "`ssn` can only be compared with `{name}.ssn`"
             );
             args.finish()?;
+            ensure!(
+                self.awaited_skips.contains(&name),
+                "`wait diagtool sctp.forward_tsn of={name}` must be above this check"
+            );
             ensure!(
                 self.skipped.replace(name.clone()).is_none(),
                 "`sctp.forward_tsn` can only be checked once"
@@ -1418,44 +1530,32 @@ impl State {
         Ok(Action::CheckResetResult { reset, expected })
     }
 
-    /// How long after the message the FORWARD-TSN arrives. Only its TSN is compared, so
-    /// other messages may be abandoned as well.
-    fn check_skipped_late(&mut self, name: String, delay: Time) -> Result<Action> {
+    /// Whether the FORWARD-TSN for a message is missing. Without the rules about the
+    /// message, it could be missing because it is not needed.
+    fn check_not_skipped(&self, name: String) -> Result<Action> {
         ensure!(
-            self.unreliable.contains(&(name.clone(), 1)),
-            "`{name}` needs `max_rtx` or `max_lifetime` and must be sent once, without `count`"
-        );
-        let duration = self.duration_of(delay);
-        ensure!(
-            duration.as_millis() > 0 && duration < TIMEOUT,
-            "`delay` must be at least 1ms and less than the timeout of {}s",
-            TIMEOUT.as_secs()
+            self.dropped.contains(&name) && self.never_retransmitted.contains(&name),
+            "`{name}` needs `max_rtx=0` without `count` and must be in `drop`, otherwise it could be acknowledged instead of abandoned"
         );
         ensure!(
-            !self.skipped_late.contains(&name),
-            "the delay of `{name}` can only be checked once"
+            self.names[&name] == Named::Message { received: true },
+            "`wait diagtool sctp.data of={name}` must be above `observe`, so that the time starts with the message"
         );
-        self.skipped_late.push(name.clone());
-        Ok(Action::CheckSkippedLate { name, delay })
+        ensure!(
+            matches!(self.observation, Some(Observation::For(_))),
+            "`observe diagtool for=<time>` must be directly above this check"
+        );
+        Ok(Action::CheckNotSkipped(name))
     }
 
-    /// What comes first, a message or a HEARTBEAT. `expected` says whether the
-    /// condition is true if it is the message.
-    fn check_before_heartbeat(&self, mut args: Args, expected: bool) -> Result<Action> {
+    /// Whether a message has been sent or retransmitted. `expected` says whether the
+    /// condition is true if it has.
+    fn check_sent(&self, mut args: Args, expected: bool) -> Result<Action> {
         let name = self.message(args.required("of")?)?;
         ensure!(
-            args.word_pair("before") == Some("sctp.heartbeat"),
-            "this check needs `before sctp.heartbeat`"
+            matches!(self.observation, Some(Observation::Heartbeat { .. })),
+            "`observe diagtool until=sctp.heartbeat` must be directly above this check"
         );
-        ensure!(
-            self.options.contains("sctp.heartbeat"),
-            "`before sctp.heartbeat` needs `setup testobj sctp.heartbeat`"
-        );
-        let path = args.optional("path")?;
-        let path = path.map(|path| self.path(path)).transpose()?;
-        if let Some(path) = path {
-            self.need_path(path)?;
-        }
         let times = match args.optional_with("rtx", ">=")? {
             Some(times) => Some(number("rtx", times)?),
             None => args.word("rtx").then_some(1),
@@ -1466,15 +1566,15 @@ impl State {
                 self.names[&name] == Named::Message { received: true },
                 "`wait diagtool sctp.data of={name}` must be above this check"
             );
-            // Only HEARTBEATs after this retransmission count, so it has to be there.
+            // Only HEARTBEATs after the last expected retransmission say something.
             let before = times - 1;
             ensure!(
                 self.retransmitted.get(&name).copied().unwrap_or(0) >= before,
                 "`wait diagtool sctp.data of={name} rtx>={before}` must be above this check"
             );
             match expected {
-                true => Action::CheckRetransmitted { name, times, path },
-                false => Action::CheckNotRetransmitted { name, path },
+                true => Action::CheckRetransmitted { name, times },
+                false => Action::CheckNotRetransmitted(name),
             }
         } else {
             ensure!(
@@ -1483,10 +1583,10 @@ impl State {
             );
             // An earlier HEARTBEAT would say nothing about this message.
             ensure!(
-                self.after_sync,
-                "this check needs a `sync` directly above it, so that the time is defined"
+                self.observed_after_sync,
+                "`observe` needs a `sync` directly above it for this check, so that the time is defined"
             );
-            Action::CheckNotSent { name, path }
+            Action::CheckNotSent(name)
         };
         args.finish()?;
         Ok(action)
@@ -1499,24 +1599,44 @@ impl State {
             let mut args = Args::new(rest)?;
             ensure!(args.command == "sctp.message", "expected `no sctp.message`");
             let name = args.required("of")?;
-            ensure!(
-                self.awaited.contains(name),
-                "`wait testobj sctp.message of={name} or sctp.ended` or a wait for a message sent later must be above this check"
-            );
             args.finish()?;
-            return Ok(Action::CheckNotDelivered(name.to_owned()));
+            let name = self.sent_data(name)?;
+            match &self.observation {
+                Some(Observation::End) => {}
+                Some(Observation::Delivery(last)) => {
+                    // Messages sent earlier would have been reported earlier.
+                    let mut earlier = self.sent.iter().take_while(|sent| *sent != last);
+                    ensure!(
+                        earlier.any(|sent| *sent == name),
+                        "`{name}` must be sent before `{last}`, otherwise it could still be on its way"
+                    );
+                }
+                // Otherwise the message could be missing because nothing reports it.
+                Some(Observation::For(_)) => ensure!(
+                    !self.testobject_busy,
+                    "a `sync` is needed between the last line of the testobject and `observe`, so that it reports messages"
+                ),
+                _ => bail!(
+                    "`observe testobj until=sctp.ended`, `observe testobj until=sctp.message of=<name>` or `observe diagtool for=<time>` must be directly above this check"
+                ),
+            }
+            self.only_receives = true;
+            return Ok(Action::CheckNotDelivered(name));
         }
-        // check testobj crash before sctp.data of=substitute
+        // check testobj crash
         if let [Item::Word("crash"), rest @ ..] = items {
-            let mut args = Args::of_verb("crash", rest);
+            Args::of_verb("crash", rest).finish()?;
             ensure!(
-                args.word_pair("before") == Some("sctp.data"),
-                "`crash` needs `before sctp.data of=<name>`"
+                self.observation.is_some(),
+                "`observe` must be directly above this check"
             );
-            let name = self.message(args.required("of")?)?;
-            args.finish()?;
+            // The end of the testobject would be an error for the other conditions.
+            ensure!(
+                self.unused_observation,
+                "`check testobj crash` cannot share its `observe` with a condition that depends on it as well"
+            );
             self.ended = true;
-            return Ok(Action::CheckCrash(name));
+            return Ok(Action::CheckCrash);
         }
         // check testobj sctp.status unack>=1
         let mut args = Args::new(items)?;
@@ -1541,7 +1661,7 @@ impl State {
     fn testobject_is_free(&self) -> Result<()> {
         ensure!(
             !self.only_receives,
-            "the testobject only reports messages after `wait testobj sctp.message`"
+            "the testobject only reports messages after `wait testobj sctp.message` or `check testobj no sctp.message`"
         );
         Ok(())
     }
@@ -1757,7 +1877,7 @@ fn size(key: &str, value: &str) -> Result<Size> {
 mod tests {
     use super::*;
 
-    const HEADER: &str = "sctpoutlier 1\ntest demo\ntitle Demo\ntestobj dcsctp\n\n";
+    const HEADER: &str = "sctpoutlier 2\ntest demo\ntitle Demo\ntestobj dcsctp\n\n";
     const SETUP: &str = "setup testobj role=server\n\
                          setup testobj sctp.rto=20ms\n\
                          setup testobj sctp.heartbeat=5*sctp.rto\n\
@@ -1979,24 +2099,24 @@ mod tests {
         let wait = format!("{message}wait diagtool sctp.data of=m rtx>=1 path=2");
         assert!(error_two(&wait).contains("cannot be combined"));
 
-        let check = "check diagtool no sctp.data of=m before sctp.heartbeat";
-        let checked = |start: &str, path: &str| -> Result<Option<usize>> {
-            let spec = parse_two(&format!("{start}{message}sync a\n{check}{path} # not sent"))?;
-            let checked = spec.statements().find_map(|s| match s.action {
-                Action::CheckNotSent { path, .. } => Some(path),
+        let observe = "observe diagtool until=sctp.heartbeat";
+        let check = "check diagtool no sctp.data of=m # not sent";
+        let observed = |start: &str, path: &str| -> Result<Option<usize>> {
+            let spec = parse_two(&format!("{start}{message}sync a\n{observe}{path}\n{check}"))?;
+            let observed = spec.statements().find_map(|s| match s.action {
+                Action::Observe(Observation::Heartbeat { path }) => Some(path),
                 _ => None,
             });
-            Ok(checked.unwrap())
+            Ok(observed.unwrap())
         };
-        assert_eq!(checked("", "").unwrap(), None);
-        assert_eq!(checked("", " path=2").unwrap(), Some(2));
+        assert_eq!(observed("", "").unwrap(), None);
+        assert_eq!(observed("", " path=2").unwrap(), Some(2));
         let stopped = "stop diagtool path=1\nsync stopped\n";
-        assert_eq!(checked(stopped, "").unwrap(), None);
-        assert_eq!(checked(stopped, " path=2").unwrap(), Some(2));
-        assert!(checked(stopped, " path=1").is_err());
-        assert!(
-            error(&format!("{message}sync a\n{check} path=1 # x")).contains("needs two addresses")
-        );
+        assert_eq!(observed(stopped, "").unwrap(), None);
+        assert_eq!(observed(stopped, " path=2").unwrap(), Some(2));
+        assert!(observed(stopped, " path=1").is_err());
+        let one = format!("{message}sync a\n{observe} path=1\n{check}");
+        assert!(error(&one).contains("needs two addresses"));
 
         // The testobject must not be faster than the diagtool.
         for change in [
@@ -2136,13 +2256,13 @@ mod tests {
             "check diagtool sctp.reconfig_resp req=r.seq result=performed # x",
             "check diagtool sctp.reconfig_resp req=r.seq result = in_progress # x",
             "check testobj sctp.status unack>=1 # x",
-            "check diagtool no sctp.data rtx of=m before sctp.heartbeat # x",
-            "check diagtool sctp.data rtx of=m before sctp.heartbeat # x",
-            "wait diagtool sctp.data of=m rtx>=1\n\
-             check diagtool sctp.data rtx>=2 of=m before sctp.heartbeat # x",
-            "check diagtool no sctp.data of=m before sctp.heartbeat # x",
-            "wait testobj sctp.message of=a or sctp.ended\ncheck testobj no sctp.message of=a # x",
-            "send diagtool sctp.data sid=0 as b\nwait testobj sctp.message of=b\n\
+            "observe diagtool until=sctp.heartbeat\ncheck diagtool no sctp.data rtx of=m # x",
+            "observe diagtool until=sctp.heartbeat\ncheck diagtool sctp.data rtx of=m # x",
+            "wait diagtool sctp.data of=m rtx>=1\nobserve diagtool until=sctp.heartbeat\n\
+             check diagtool sctp.data rtx>=2 of=m # x",
+            "observe diagtool until=sctp.heartbeat\ncheck diagtool no sctp.data of=m # x",
+            "observe testobj until=sctp.ended\ncheck testobj no sctp.message of=a # x",
+            "send diagtool sctp.data sid=0 as b\nobserve testobj until=sctp.message of=b\n\
              check testobj no sctp.message of=a # x",
         ] {
             parse(&format!("{body}{condition}\n")).unwrap();
@@ -2155,10 +2275,11 @@ mod tests {
             error("check diagtool sctp.reconfig_resp req=a.seq result=performed # x")
                 .contains("is not the number of a stream reset")
         );
-        assert!(error("check diagtool no sctp.data of=m # x").contains("needs `before"));
-        assert!(error("check diagtool sctp.data rtx of=m # x").contains("needs `before"));
-        let retransmitted =
-            |rtx: &str| format!("check diagtool sctp.data {rtx} of=m before sctp.heartbeat # x");
+        let observe = "observe diagtool until=sctp.heartbeat\n";
+        for check in ["no sctp.data of=m", "sctp.data rtx of=m"] {
+            assert!(error(&format!("check diagtool {check} # x")).contains("directly above this"));
+        }
+        let retransmitted = |rtx: &str| format!("{observe}check diagtool sctp.data {rtx} of=m # x");
         assert!(error(&retransmitted("rtx>=0")).contains("must be at least 1"));
         assert!(error(&retransmitted("rtx=2")).contains("`rtx` needs `>=`"));
         assert!(error(&retransmitted("rtx rtx>=1")).contains("does not know `rtx`"));
@@ -2169,7 +2290,7 @@ mod tests {
             assert!(error(&check).contains(&missing));
         }
         assert!(
-            error(&retransmitted("rtx>=2").replace("sctp.data", "no sctp.data"))
+            error(&retransmitted("rtx>=2").replace("check diagtool", "check diagtool no"))
                 .contains("only knows `rtx` without a number")
         );
         // Without a number, it is the same as with 1.
@@ -2178,31 +2299,20 @@ mod tests {
             format!("{:?}", spec.statements().last().unwrap().action)
         };
         assert_eq!(last_action("rtx"), last_action("rtx>=1"));
+        assert!(error(&retransmitted("")).contains("needs `rtx`"));
+        let other = "send testobj sctp.message sid=0 as n\n";
+        let check = retransmitted("rtx").replace("of=m", "of=n");
         assert!(
-            error("check diagtool sctp.data of=m before sctp.heartbeat # x")
-                .contains("needs `rtx`")
+            error(&format!("{other}{check}"))
+                .contains("`wait diagtool sctp.data of=n` must be above")
+        );
+        let not_sent = format!("{observe}check diagtool no sctp.data of=m # x");
+        assert!(
+            error(&not_sent.replace("of=m", "of=a")).contains("not a message of the testobject")
         );
         assert!(
-            error(
-                "send testobj sctp.message sid=0 as n\n\
-                   check diagtool sctp.data rtx of=n before sctp.heartbeat # x"
-            )
-            .contains("`wait diagtool sctp.data of=n` must be above")
-        );
-        assert!(
-            error("check diagtool no sctp.data of=a before sctp.heartbeat # x")
-                .contains("not a message of the testobject")
-        );
-        assert!(
-            error("stop diagtool sctp.sack\ncheck diagtool no sctp.data of=m before sctp.heartbeat # x")
+            error(&format!("stop diagtool sctp.sack\n{not_sent}"))
                 .contains("needs a `sync` directly above")
-        );
-        assert!(
-            error("check testobj no sctp.message of=a # x").contains("must be above this check")
-        );
-        assert!(
-            error("wait testobj sctp.message of=a\ncheck testobj no sctp.message of=a # x")
-                .contains("must be above this check")
         );
         assert!(
             error("check testobj sctp.status unack>=1 # x\nsync t").contains("must be the last")
@@ -2223,7 +2333,7 @@ mod tests {
         let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
         let wait = "wait testobj sctp.send_failed\n";
         let substitute = "send testobj sctp.message sid=0 as b\n";
-        let crash = "check testobj crash before sctp.data of=b # x\n";
+        let crash = "observe diagtool until=sctp.data of=b\ncheck testobj crash # x\n";
         parse(&format!("{send}{wait}{substitute}{crash}")).unwrap();
 
         assert!(super::tests::error(send).contains("needs `ext=forward_tsn`"));
@@ -2250,7 +2360,8 @@ mod tests {
             assert!(error(&format!("{send}{other}{wait}")).contains("cannot be combined"));
         }
 
-        assert!(error(&format!("{send}check testobj crash of=a # x")).contains("needs `before"));
+        assert!(error(&format!("{send}check testobj crash of=a # x")).contains("no field `of`"));
+        assert!(error(&format!("{send}check testobj crash # x")).contains("directly above this"));
         let early = format!("{send}{}sync s", crash.replace("of=b", "of=a"));
         assert!(error(&early).contains("must be the last"));
         assert!(error(crash).contains("`b` is not a message of the testobject"));
@@ -2301,9 +2412,14 @@ mod tests {
         let error = |body: &str| format!("{:#}", parse(body).unwrap_err());
         let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
         let other = "send testobj sctp.message sid=0 as b\n";
+        let wait = "wait diagtool sctp.forward_tsn of=a\n";
         let check = "check diagtool sctp.forward_tsn of=a ssn!=a.ssn # x\n";
-        parse(&format!("{send}{other}{check}")).unwrap();
+        parse(&format!("{send}{other}{wait}{check}")).unwrap();
 
+        assert!(error(&format!("{send}{check}")).contains(&format!("`{}` must be", wait.trim())));
+        assert!(error(wait).contains("`a` is not a message of the testobject"));
+        let reliable = send.replace("max_rtx=0 ", "");
+        assert!(error(&format!("{reliable}{wait}")).contains("it is never abandoned"));
         assert!(error(check).contains("`a` is not a message of the testobject"));
         let same_ssn = check.replace("!=", "=");
         assert!(error(&format!("{send}{same_ssn}")).contains("`ssn` needs `!=`"));
@@ -2311,13 +2427,15 @@ mod tests {
             let check = check.replace("a.ssn", wrong);
             assert!(error(&format!("{send}{other}{check}")).contains("compared with `a.ssn`"));
         }
-        assert!(error(&format!("{send}{check}{check}")).contains("only be checked once"));
+        assert!(error(&format!("{send}{wait}{check}{check}")).contains("only be checked once"));
         for body in [
-            format!("{}{check}", send.replace("max_rtx=0 ", "")),
-            format!("{}{check}", send.replace("max_rtx=0", "max_rtx=0 count=2")),
-            format!("{send}{check}{}", send.replace("as a", "as b")),
             format!(
-                "{send}{check}{}",
+                "{}{wait}{check}",
+                send.replace("max_rtx=0", "max_rtx=0 count=2")
+            ),
+            format!("{send}{wait}{check}{}", send.replace("as a", "as b")),
+            format!(
+                "{send}{wait}{check}{}",
                 send.replace("max_rtx=0 as a", "max_lifetime=1s as b")
             ),
         ] {
@@ -2335,56 +2453,104 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_delay_of_a_forward_tsn() {
+    fn checks_what_is_observed() {
         let parse = |body: &str| {
             let setup = SETUP.replace("ext=reconfig", "ext=forward_tsn");
             Spec::parse(&format!("{HEADER}{setup}{body}"))
         };
         let error = |body: &str| format!("{:#}", parse(body).unwrap_err());
-        let send = "send testobj sctp.message sid=0 max_rtx=0 as a\n";
-        let others = "send testobj sctp.message sid=0 max_rtx=0 as b\n\
-                      send testobj sctp.message sid=0 max_lifetime=1s count=2 as c\n";
-        let check = "check diagtool sctp.forward_tsn of=a delay>=sctp.rto/2 # x\n";
-        let spec = parse(&format!("{send}{others}{check}")).unwrap();
-        assert!(spec.statements().any(|s| s.action
-            == Action::CheckSkippedLate {
-                name: "a".into(),
-                delay: Time::RtoDividedBy(2)
-            }));
-        let both = check.replace("of=a", "of=b");
-        parse(&format!("{send}{others}{check}{both}")).unwrap();
-        parse(&format!("{}{check}", send.replace("rtx=0", "lifetime=5ms"))).unwrap();
-        parse(&format!(
-            "{send}{check}{}",
-            check.replace("sctp.rto/2", "2s")
-        ))
-        .expect_err("the same message twice");
+        let observe = "observe diagtool for=sctp.rto/2\n";
 
-        assert!(error(check).contains("`a` is not a message of the testobject"));
-        let equal = check.replace(">=", "=");
-        assert!(error(&format!("{send}{equal}")).contains("`delay` needs `>=`"));
-        assert!(error(&format!("{send}{check}{check}")).contains("only be checked once"));
+        // A FORWARD-TSN
+        let send = "drop diagtool sctp.data of=a,b\n\
+                    send testobj sctp.message sid=0 max_rtx=0 as a\n\
+                    send testobj sctp.message sid=0 max_rtx=0 as b\n";
+        let wait = "wait diagtool sctp.data of=a\nwait diagtool sctp.data of=b\n";
+        let check = "check diagtool no sctp.forward_tsn of=a # x\n";
+        let both = format!("{check}{}", check.replace("of=a", "of=b"));
+        let spec = parse(&format!("{send}{wait}{observe}{both}")).unwrap();
+        let actions: Vec<_> = spec.statements().map(|s| &s.action).collect();
+        assert!(actions.ends_with(&[
+            &Action::Observe(Observation::For(Time::RtoDividedBy(2))),
+            &Action::CheckNotSkipped("a".into()),
+            &Action::CheckNotSkipped("b".into()),
+        ]));
+        assert!(error(&format!("{send}{wait}{check}")).contains("directly above this check"));
+        assert!(error(&format!("{send}{observe}{check}")).contains("must be above `observe`"));
         for send in [
-            send.replace("max_rtx=0 ", ""),
+            send.replace("of=a,b", "of=b"),
+            send.replace("max_rtx=0", "max_rtx=1"),
+            send.replace("max_rtx=0", "max_lifetime=1s"),
             send.replace("max_rtx=0", "max_rtx=0 count=2"),
         ] {
-            assert!(error(&format!("{send}{check}")).contains("needs `max_rtx`"));
+            let error = error(&format!("{send}{wait}{observe}{check}"));
+            assert!(error.contains("`a` needs `max_rtx=0`"), "{error}");
         }
-        for wrong in ["0ms", "sctp.rto/21", "10s", "500*sctp.rto"] {
-            let check = check.replace("sctp.rto/2", wrong);
+
+        // A message of the diagtool
+        let send = "send diagtool sctp.data sid=0 as a\n";
+        let check = "check testobj no sctp.message of=a # x\n";
+        let answer = "send testobj sctp.message sid=0 as b\n";
+        parse(&format!("{send}{observe}{check}")).unwrap();
+        parse(&format!("{answer}sync s\n{send}{observe}{check}")).unwrap();
+        assert!(error(&format!("{send}{check}")).contains("directly above this check"));
+        let received = format!("{send}wait testobj sctp.message of=a\n{check}");
+        assert!(error(&received).contains("directly above this check"));
+        let later = send.replace("as a", "as c");
+        let until = "observe testobj until=sctp.message of=c\n";
+        parse(&format!("{send}{later}{until}{check}")).unwrap();
+        assert!(error(&format!("{later}{send}{until}{check}")).contains("sent before `c`"));
+        let same = until.replace("of=c", "of=a");
+        assert!(error(&format!("{send}{same}{check}")).contains("sent before `a`"));
+        assert!(error(&format!("{answer}{send}{observe}{check}")).contains("`sync` is needed"));
+        assert!(error(&format!("{send}{observe}{check}{answer}")).contains("only reports"));
+        let hold = send.replace("send", "hold");
+        assert!(error(&format!("{hold}{observe}{check}")).contains("has sent"));
+
+        // Every condition needs an event that says something about it.
+        let heartbeat = "observe diagtool until=sctp.heartbeat\n";
+        assert!(error(&format!("{send}{heartbeat}{check}")).contains("directly above this check"));
+        let sent = format!("{answer}sync s\n{observe}check diagtool no sctp.data of=b # x");
+        assert!(error(&sent).contains("`observe diagtool until=sctp.heartbeat` must be"));
+        let without = SETUP.replace("setup testobj sctp.heartbeat=5*sctp.rto\n", "");
+        assert_ne!(without, SETUP);
+        let without = Spec::parse(&format!("{HEADER}{without}{heartbeat}")).unwrap_err();
+        assert!(format!("{without:#}").contains("needs `setup testobj sctp.heartbeat`"));
+
+        assert!(error(&format!("{send}{observe}{check}{check}")).contains("already checked"));
+
+        // A crash is possible at any time.
+        let crash = "check testobj crash # x\n";
+        let ended = "observe testobj until=sctp.ended\n";
+        for observe in [observe, heartbeat, until, ended] {
+            parse(&format!("{send}{later}{observe}{crash}")).unwrap();
+        }
+        assert!(error(&format!("{send}{crash}")).contains("directly above this check"));
+        assert!(error(&format!("{send}{ended}{check}{crash}")).contains("cannot share"));
+
+        // Nothing else can be below it.
+        for next in ["", "sync s\n", observe, "close diagtool sctp.shutdown\n"] {
+            assert!(error(&format!("{observe}{next}")).contains("directly below it"));
+        }
+        let reset = "send diagtool sctp.reconfig out_reset sids=0 last_tsn=a.tsn as r\n\
+                     wait diagtool sctp.reconfig_resp req=r.seq\n";
+        let result = "check diagtool sctp.reconfig_resp req=r.seq result=performed # x\n";
+        assert!(error(&format!("{send}{reset}{observe}{result}")).contains("directly below it"));
+        parse(&format!("{send}{reset}{observe}{result}{check}")).unwrap();
+        for wrong in ["", " for=1s until=sctp.heartbeat", " until=sctp.ended"] {
             assert!(
-                error(&format!("{send}{check}")).contains("at least 1ms and less than the timeout")
+                error(&format!("observe diagtool{wrong}")).contains("`observe diagtool` needs")
             );
         }
-        let ssn = check.replace("# x", "ssn!=a.ssn # x");
-        parse(&format!("{send}{ssn}")).expect_err("only one of them");
-        let delayed = "delay diagtool sctp.sack by=10ms\n";
-        assert!(error(&format!("{delayed}{send}{check}")).contains("cannot be combined with"));
-        assert!(error(&format!("{send}{check}{delayed}")).contains("cannot be combined with"));
-        parse(&format!(
-            "delay diagtool sctp.sack until=rtx\n{send}{check}"
-        ))
-        .unwrap();
+        for wrong in ["", " until=sctp.heartbeat"] {
+            assert!(error(&format!("observe testobj{wrong}")).contains("`observe testobj` needs"));
+        }
+        let flood = "flood testobj sctp.message sid=0 as f until=s\n";
+        assert!(error(&format!("{flood}{observe}")).contains("must be below `sync s`"));
+        for wrong in ["0ms", "sctp.rto/21", "10001ms", "501*sctp.rto"] {
+            let observe = observe.replace("sctp.rto/2", wrong);
+            assert!(error(&format!("{send}{observe}{check}")).contains("at least 1ms"));
+        }
     }
 
     #[test]
@@ -2402,7 +2568,12 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_and_unsafe_text() {
-        assert!(Spec::parse("sctpoutlier 2\ntest demo\ntitle Demo\n").is_err());
+        for version in ["1", "3", "2.0"] {
+            let other =
+                format!("{HEADER}{SETUP}").replace("outlier 2", &format!("outlier {version}"));
+            let error = format!("{:#}", Spec::parse(&other).unwrap_err());
+            assert!(error.contains("is not supported, expected 2"));
+        }
         assert!(Spec::parse("test demo\n").is_err());
         assert!(error("# */ int x;").contains("not allowed"));
         assert!(error("# \u{202e}hidden").contains("only printable ASCII"));

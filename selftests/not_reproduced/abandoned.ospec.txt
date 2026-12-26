@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    abandoned
 title   A message is sent after another one has been abandoned
 testobj dcsctp
@@ -23,4 +23,5 @@ send    testobj   sctp.message sid=0 count=3 as later
 wait    testobj   sctp.send_failed
 send    testobj   sctp.message sid=0 as substitute
 
-check   testobj   crash before sctp.data of=substitute   # the testobject has crashed
+observe diagtool  until=sctp.data of=substitute
+check   testobj   crash   # the testobject has crashed

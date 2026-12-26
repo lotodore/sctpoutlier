@@ -1,4 +1,4 @@
-sctpoutlier 1
+sctpoutlier 2
 test    deferred_reset
 title   A stream reset is performed, a second one is deferred
 testobj dcsctp
