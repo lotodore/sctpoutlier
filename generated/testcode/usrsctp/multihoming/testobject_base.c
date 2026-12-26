@@ -15,7 +15,7 @@
 /* Ports. All of them are used on local addresses only, nothing leaves this computer. */
 #define CONTROL_PORT 9898    /* TCP, connection to the diagtool */
 #define TESTOBJECT_PORT 9900 /* SCTP over UDP, this program */
-#define SCTP_PORT 5000
+#define SCTP_PORT 5000       /* in the SCTP header, inside of UDP, for both sides */
 
 /* Buffer sizes in bytes. */
 #define MAX_MESSAGE_SIZE 1024     /* the tests only send short texts */

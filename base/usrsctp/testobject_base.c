@@ -30,7 +30,7 @@
 #define CONTROL_PORT 9898    /* TCP, connection to the diagtool */
 #define DIAGTOOL_PORT 9899   /* SCTP over UDP, the diagtool */
 #define TESTOBJECT_PORT 9900 /* SCTP over UDP, this program */
-#define SCTP_PORT 5000
+#define SCTP_PORT 5000       /* in the SCTP header, inside of UDP, for both sides */
 
 /* Buffer sizes in bytes. */
 #define MAX_PACKET_SIZE 65536     /* larger than any UDP packet (65507) */

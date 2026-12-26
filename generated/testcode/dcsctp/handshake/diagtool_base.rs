@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 const CONTROL_ADDR: &str = "127.0.0.1:9898"; // TCP, reports of the testobject
 const DIAGTOOL_ADDR: &str = "127.0.0.1:9899"; // SCTP over UDP, this program
 const TESTOBJECT_ADDR: &str = "127.0.0.1:9900"; // SCTP over UDP, the testobject
-const SCTP_PORT: u16 = 5000;
+const SCTP_PORT: u16 = 5000; // in the SCTP header, inside of UDP, for both sides
 
 /// How long to wait for something the test needs before giving up.
 const TIMEOUT: Duration = Duration::from_secs(10);
