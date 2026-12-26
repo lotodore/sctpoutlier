@@ -113,6 +113,8 @@ pub struct Spec {
     pub name: String,
     pub title: String,
     pub link: Option<String>,
+    /// A version of `stack` with the bug.
+    affected: Option<Version>,
     /// The stack of the default testobject, the one the test was made for. The test
     /// can also be run with a different one.
     pub stack: Stack,
@@ -120,6 +122,43 @@ pub struct Spec {
     /// What the test shows, for the head of the files.
     pub description: Paragraphs,
     pub steps: Vec<Step>,
+}
+
+/// A version of an implementation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Version {
+    /// The number of a release, such as `0.9.5.0`.
+    Release(String),
+    /// A complete git commit ID. A server does not accept a shortened one.
+    Commit(String),
+}
+
+impl Version {
+    fn parse(text: &str, stack: Stack) -> Result<Self> {
+        let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+        if text.len() == 40 && text.chars().all(is_hex) {
+            return Ok(Self::Commit(text.to_owned()));
+        }
+        ensure!(
+            stack != Stack::Cppdcsctp,
+            "`affected {text}`: expected a commit ID of WebRTC with 40 digits, there are no releases"
+        );
+        let is_number = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+        ensure!(
+            text.contains('.') && text.split('.').all(is_number),
+            "`affected {text}`: expected a release such as `0.1.18` or a commit ID with 40 digits"
+        );
+        Ok(Self::Release(text.to_owned()))
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Release(number) => write!(f, "{number}"),
+            Self::Commit(id) => write!(f, "commit {id}"),
+        }
+    }
 }
 
 /// Text of a comment, one string per paragraph and without line breaks.
@@ -423,10 +462,13 @@ impl Spec {
         let title = next_header("title").context("line 3: expected `title <text>`")?;
         ensure!(!title.is_empty(), "the title is empty");
         let link = next_header("link");
+        let affected = next_header("affected");
         let stack = next_header("testobj").context(
             "the header must end with `testobj usrsctp`, `testobj dcsctp` or `testobj cppdcsctp`",
         )?;
         let stack = Stack::from_str(stack).map_err(anyhow::Error::msg)?;
+        let affected = affected.map(|text| Version::parse(text, stack));
+        let affected = affected.transpose()?;
 
         let mut description = Paragraphs::new();
         let mut steps = Vec::new();
@@ -485,6 +527,7 @@ impl Spec {
             name: name.to_owned(),
             title: title.to_owned(),
             link: link.map(str::to_owned),
+            affected,
             stack,
             addresses: state.addresses,
             description,
@@ -499,6 +542,11 @@ impl Spec {
 
     pub fn statements(&self) -> impl Iterator<Item = &Statement> {
         self.steps.iter().flat_map(|step| &step.statements)
+    }
+
+    /// The version with the bug, `None` for a cross-check: there is no bug to be found.
+    pub fn affected(&self, stack: Stack) -> Option<&Version> {
+        self.affected.as_ref().filter(|_| stack == self.stack)
     }
 
     /// Whether the test can run with this stack. dcsctp, both in Rust and in C++, leaves the
@@ -1709,6 +1757,36 @@ mod tests {
         assert!(unknown.contains("unknown implementation `lksctp`"));
         let missing = error(HEADER.replace("testobj dcsctp\n", ""));
         assert!(missing.contains("must end with `testobj usrsctp`"));
+    }
+
+    #[test]
+    fn knows_the_affected_version() {
+        let parse = |version: &str, stack: &str| {
+            let header = format!("affected {version}\ntestobj {stack}\n");
+            let header = HEADER.replace("testobj dcsctp\n", &header);
+            Spec::parse(&format!("{header}{SETUP}")).map_err(|error| format!("{error:#}"))
+        };
+        let commit = "47da144588680d084d8b3774320d5ac791fbf2be";
+        for stack in Stack::ALL {
+            let spec = parse(commit, &stack.to_string()).unwrap();
+            let expected = Version::Commit(commit.to_owned());
+            assert_eq!(spec.affected(stack), Some(&expected));
+            let others = Stack::ALL.into_iter().filter(|other| *other != stack);
+            assert!(
+                others
+                    .into_iter()
+                    .all(|other| spec.affected(other).is_none())
+            );
+        }
+        let spec = parse("0.9.5.0", "usrsctp").unwrap();
+        let expected = Version::Release("0.9.5.0".to_owned());
+        assert_eq!(spec.affected(Stack::Usrsctp), Some(&expected));
+        for wrong in ["", "47da144", "master", "v0.1.18", "0.1.", "118"] {
+            let error = parse(wrong, "dcsctp").unwrap_err();
+            assert!(error.contains("expected a release"), "{wrong}: {error}");
+        }
+        let error = parse("0.1.18", "cppdcsctp").unwrap_err();
+        assert!(error.contains("there are no releases"), "{error}");
     }
 
     #[test]

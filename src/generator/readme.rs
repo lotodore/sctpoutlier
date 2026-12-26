@@ -3,8 +3,8 @@
 //! The README of a test. All of its text is in `base/README_test.md`, which also
 //! explains the placeholders and the cases.
 
-use super::{LINE_WIDTH, has_checks, wrap_paragraphs};
-use crate::spec::{Addresses, Spec, Stack};
+use super::{LINE_WIDTH, dcsctp, has_checks, wrap_paragraphs};
+use crate::spec::{Addresses, Spec, Stack, Version};
 
 const TEMPLATE: &str = include_str!("../../base/README_test.md");
 
@@ -47,13 +47,31 @@ fn render(template: &str, spec: &Spec, stack: Stack) -> String {
     text
 }
 
+/// The version to download, if it is not the one that is used by default.
+fn other_version(spec: &Spec, stack: Stack) -> Option<String> {
+    match (stack, spec.affected(stack)?) {
+        // Has to be installed anyway.
+        (Stack::Usrsctp, _) => None,
+        (_, Version::Release(number)) if number == dcsctp::locked_release() => None,
+        // The name of its git tag.
+        (_, Version::Release(number)) => Some(format!("v{number}")),
+        (_, Version::Commit(id)) => Some(id.clone()),
+    }
+}
+
 fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
+    let default_version = other_version(spec, stack).is_none();
     match case {
         "link" => spec.link.is_some(),
+        "affected" => spec.affected(stack).is_some(),
         "cross-check" => stack != spec.stack,
         "usrsctp" => stack == Stack::Usrsctp,
         "dcsctp" => stack == Stack::Dcsctp,
         "cppdcsctp" => stack == Stack::Cppdcsctp,
+        "dcsctp-default" => stack == Stack::Dcsctp && default_version,
+        "dcsctp-other" => stack == Stack::Dcsctp && !default_version,
+        "cppdcsctp-default" => stack == Stack::Cppdcsctp && default_version,
+        "cppdcsctp-other" => stack == Stack::Cppdcsctp && !default_version,
         "ipv4" => spec.addresses == Addresses::Ipv4,
         "two-ipv4" => spec.addresses == Addresses::TwoIpv4,
         "ipv6" => spec.addresses == Addresses::Ipv6,
@@ -63,6 +81,16 @@ fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
         "no-bug" => !has_checks(spec),
         _ => panic!("unknown case `{case}`"),
     }
+}
+
+fn affected(spec: &Spec, stack: Stack) -> String {
+    // The commits of cppdcsctp are those of WebRTC.
+    let project = match stack {
+        Stack::Cppdcsctp => "WebRTC".to_owned(),
+        _ => stack.to_string(),
+    };
+    let version = spec.affected(stack);
+    version.map_or_else(String::new, |version| format!("{project} {version}"))
 }
 
 /// Replaces the placeholders of a line. What is filled in is not searched again,
@@ -80,6 +108,8 @@ fn fill_in(line: &str, spec: &Spec, stack: Stack) -> String {
             "test" => spec.name.clone(),
             "stack" => stack.to_string(),
             "made_for" => spec.stack.to_string(),
+            "affected" => affected(spec, stack),
+            "other_version" => other_version(spec, stack).unwrap_or_default(),
             _ => panic!("unknown placeholder `{{{name}}}`"),
         });
         rest = after;
@@ -117,6 +147,34 @@ mod tests {
         let opens_port = |stack| readme(&spec, stack).contains("has to open its UDP port");
         assert!(opens_port(Stack::Usrsctp));
         assert!(!opens_port(Stack::Dcsctp));
+    }
+
+    #[test]
+    fn names_the_affected_version() {
+        let commit = "47da144588680d084d8b3774320d5ac791fbf2be";
+        let readme = |version: &str, made_for: Stack, stack| {
+            let text = format!(
+                "sctpoutlier 1\ntest small\ntitle Small\naffected {version}\ntestobj {made_for}\n\
+                 setup testobj role=server\nsetup diagtool sctp.init streams=1\n\
+                 connect diagtool\n"
+            );
+            super::readme(&Spec::parse(&text).unwrap(), stack)
+        };
+        let text = readme("0.9.5.0", Stack::Usrsctp, Stack::Usrsctp);
+        assert!(text.contains("\nusrsctp 0.9.5.0.\n"));
+        let text = readme(commit, Stack::Cppdcsctp, Stack::Cppdcsctp);
+        assert!(text.contains(&format!("\nWebRTC commit {commit}.\n")));
+        assert!(text.contains(&format!("\nsh build-cppdcsctp.sh ~/cppdcsctp {commit}\n")));
+        let text = readme(commit, Stack::Dcsctp, Stack::Dcsctp);
+        assert!(text.contains(&format!("\ngit -C dcsctp checkout {commit}\n")));
+        let text = readme("0.1.19", Stack::Dcsctp, Stack::Dcsctp);
+        assert!(text.contains("\ngit -C dcsctp checkout v0.1.19\n"));
+        let text = readme(dcsctp::locked_release(), Stack::Dcsctp, Stack::Dcsctp);
+        assert!(text.contains("\ncargo build --release --locked\n"));
+        // A cross-check uses the default version and does not expect the bug.
+        let text = readme(commit, Stack::Cppdcsctp, Stack::Dcsctp);
+        assert!(text.contains("\ncargo build --release --locked\n"));
+        assert!(!text.contains(commit));
     }
 
     #[test]

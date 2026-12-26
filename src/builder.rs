@@ -13,8 +13,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::LoadedSpec;
-use crate::generator::{File, generate as generate_files};
-use crate::spec::{Addresses, Stack};
+use crate::generator::{File, generate as generate_files, locked_dcsctp_release};
+use crate::spec::{Addresses, Stack, Version};
 
 const TESTSPECS: &str = "testspecs";
 const SPEC_SUFFIX: &str = ".ospec.txt";
@@ -130,6 +130,14 @@ impl Test {
     fn print_id(&self) {
         let (file, id) = (self.spec_file.display(), self.loaded.id());
         println!("spec     {file}  id \"{id}\"");
+    }
+
+    /// Prints whether the bug can be expected in the version that was found. Both answers
+    /// are fine, because a test is also built with the fix.
+    fn print_affected(&self, found: &Found) {
+        if let Some(affected) = self.loaded.spec.affected(self.stack) {
+            println!("affected {affected}, {}", found.compare(affected));
+        }
     }
 }
 
@@ -256,6 +264,7 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
         Stack::Usrsctp => {
             let prefix = find_usrsctp(options.usrsctp.as_deref())?;
             println!("usrsctp  {}", prefix.display());
+            test.print_affected(&Found::usrsctp(&prefix));
             let mut call = c_call(&code, &prefix, &testobject);
             if options.deny_warnings {
                 call.arg("-Werror");
@@ -270,12 +279,13 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
                 false => "build",
             };
             let mut call = cargo_call(command, &code, &target);
-            if let Some(dir) = &options.dcsctp {
-                let dir = find_dcsctp(dir)?;
+            let dir = options.dcsctp.as_deref().map(find_dcsctp).transpose()?;
+            if let Some(dir) = &dir {
                 println!("dcsctp   {}", dir.display());
                 // Unlike a `[patch]`, this leaves `Cargo.toml` and `Cargo.lock` alone.
                 call.arg("--config").arg(format!("paths=[{dir:?}]"));
             }
+            test.print_affected(&Found::dcsctp(dir.as_deref()));
             if options.deny_warnings {
                 // Only for the testobject, not for the crates it needs.
                 call.args(["--", "-D", "warnings"]);
@@ -290,6 +300,7 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
         Stack::Cppdcsctp => {
             let prefix = find_cppdcsctp(options.cppdcsctp.as_deref())?;
             println!("cppdcsctp {}", prefix.display());
+            test.print_affected(&Found::git(&prefix.join("src/webrtc")));
             let mut call = cpp_call(&code, &prefix, &testobject);
             if options.deny_warnings {
                 call.arg("-Werror");
@@ -416,6 +427,81 @@ fn find_usrsctp(given: Option<&Path>) -> Result<PathBuf> {
         .map(PathBuf::from)
         .find(|prefix| has_header(prefix))
         .context("usrsctp not found, pass its location with --usrsctp <prefix>")
+}
+
+/// What is known about the version of an implementation. Often, it is not much.
+#[derive(Default)]
+struct Found {
+    release: Option<String>,
+    commit: Option<String>,
+    /// Whether files of the commit have been edited.
+    edited: bool,
+}
+
+impl Found {
+    /// An installed usrsctp only knows its release, and only if its own build system has
+    /// installed it. Commits after a release still have the number of this release.
+    fn usrsctp(prefix: &Path) -> Self {
+        let multiarch = format!("lib/{}-linux-gnu", env::consts::ARCH);
+        let dirs = ["lib", "lib64", "libdata", &multiarch];
+        let files = dirs.map(|dir| prefix.join(dir).join("pkgconfig/usrsctp.pc"));
+        let text = files.iter().find_map(|file| fs::read_to_string(file).ok());
+        let release = text.as_deref().and_then(|text| {
+            let mut lines = text.lines();
+            lines.find_map(|line| line.strip_prefix("Version:"))
+        });
+        Self {
+            release: release.map(|release| release.trim().to_owned()),
+            ..Self::default()
+        }
+    }
+
+    fn dcsctp(dir: Option<&Path>) -> Self {
+        let Some(dir) = dir else {
+            return Self {
+                release: Some(locked_dcsctp_release().to_owned()),
+                ..Self::default()
+            };
+        };
+        let text = fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+        let mut lines = text.lines();
+        let release = lines.find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'));
+        Self {
+            release: release.map(str::to_owned),
+            ..Self::git(dir)
+        }
+    }
+
+    fn git(dir: &Path) -> Self {
+        // Without this check, git would also look in the directories above.
+        if !dir.join(".git").exists() {
+            return Self::default();
+        }
+        let git = |args: &[&str]| {
+            let output = Command::new("git").arg("-C").arg(dir).args(args).output();
+            let output = output.ok().filter(|output| output.status.success())?;
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        };
+        Self {
+            release: None,
+            commit: git(&["rev-parse", "HEAD"]),
+            edited: git(&["status", "--short"]).is_some_and(|files| !files.is_empty()),
+        }
+    }
+
+    fn compare(&self, affected: &Version) -> String {
+        let (affected, found, same) = match affected {
+            Version::Release(number) => (number, &self.release, "found the same version number"),
+            Version::Commit(id) => (id, &self.commit, "found the same commit"),
+        };
+        let edited = if self.edited { ", but edited" } else { "" };
+        match (found, &self.release) {
+            (Some(found), _) if found == affected => format!("{same}{edited}"),
+            (Some(found), _) => format!("found {found}{edited}"),
+            (None, Some(release)) => format!("found {release}, its commit is unknown"),
+            (None, None) => "the version found is unknown".to_owned(),
+        }
+    }
 }
 
 /// Checks the directory, because cargo ignores one that does not contain dcsctp.
@@ -603,6 +689,46 @@ mod tests {
         clean(&test).unwrap();
         assert!(!test.code().exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn compares_the_version_with_the_affected_one() {
+        let found = |release: Option<&str>, commit: Option<&str>, edited| Found {
+            release: release.map(str::to_owned),
+            commit: commit.map(str::to_owned),
+            edited,
+        };
+        let release = Version::Release("0.1.18".to_owned());
+        let commit = Version::Commit("47da".to_owned());
+        let installed = found(Some("0.1.18"), None, false);
+        assert_eq!(installed.compare(&release), "found the same version number");
+        assert_eq!(
+            installed.compare(&commit),
+            "found 0.1.18, its commit is unknown"
+        );
+        let edited = found(None, Some("47da"), true);
+        assert_eq!(edited.compare(&commit), "found the same commit, but edited");
+        assert_eq!(
+            found(None, Some("b253"), false).compare(&commit),
+            "found b253"
+        );
+        assert_eq!(
+            found(Some("0.1.19"), None, false).compare(&release),
+            "found 0.1.19"
+        );
+        let unknown = Found::default().compare(&release);
+        assert_eq!(unknown, "the version found is unknown");
+    }
+
+    #[test]
+    fn finds_the_release_of_usrsctp() {
+        let prefix = temp_dir("release");
+        assert!(Found::usrsctp(&prefix).release.is_none());
+        let dir = prefix.join("lib/pkgconfig");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("usrsctp.pc"), "Name: usrsctp\nVersion: 0.9.5.0\n").unwrap();
+        assert_eq!(Found::usrsctp(&prefix).release.unwrap(), "0.9.5.0");
+        fs::remove_dir_all(&prefix).unwrap();
     }
 
     #[test]

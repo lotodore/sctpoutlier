@@ -1,7 +1,7 @@
 # sctpoutlier
 
-Turns a short description of a problem of an SCTP implementation into two small programs
-that reproduce it, packet by packet:
+Compiles a test specification for the protocol SCTP into two small programs that reproduce a problem,
+packet by packet. Supports different SCTP implementations.
 
 - the **diagtool** (Rust) sends hand-made SCTP packets over UDP and can deviate from
   the protocol wherever the test needs it,
@@ -11,8 +11,7 @@ that reproduce it, packet by packet:
   the [C++ version of dcsctp](https://webrtc.googlesource.com/src/+/refs/heads/main/net/dcsctp/)
   in WebRTC.
 
-The generated code is meant to be read before it is run. It does not depend on
-sctpoutlier, so it can be posted in an issue.
+The generated code does not depend on sctpoutlier, so it can be posted in an issue.
 
 **Examples:** [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases) contains the
 specifications of real problems and the code that was generated from them. Start there to
@@ -76,7 +75,8 @@ after an error.
 `--testobj usrsctp`, `--testobj dcsctp` or `--testobj cppdcsctp` selects another
 implementation, as a cross-check. Nothing is expected to be reproduced there.
 `--usrsctp <prefix>`, `--dcsctp <directory>` and `--cppdcsctp <directory>` select another
-version of an implementation.
+version of an implementation. If the header of a specification names a version with the bug
+(`affected`), `build` prints whether it has found the same one.
 
 `cargo outlier check --all` checks that the code in `generated/testcode/` is exactly what
 belongs to the specifications. `cargo outlier gist <test>` copies the files of a test to

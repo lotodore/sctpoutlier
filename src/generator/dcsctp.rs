@@ -15,6 +15,13 @@ const BASE: &str = include_str!("../../base/dcsctp/testobject_base.rs");
 const CARGO_TOML: &str = include_str!("../../base/dcsctp/Cargo.toml");
 const CARGO_LOCK: &str = include_str!("../../base/dcsctp/Cargo.lock");
 
+/// The release of dcsctp that `Cargo.toml` and `Cargo.lock` select.
+pub fn locked_release() -> &'static str {
+    let mut lines = CARGO_TOML.lines();
+    let release = lines.find_map(|line| line.strip_prefix("dcsctp = \"=")?.strip_suffix('"'));
+    release.expect("Cargo.toml selects one release")
+}
+
 /// What the code needs besides the test itself.
 #[derive(Default)]
 struct Parts {

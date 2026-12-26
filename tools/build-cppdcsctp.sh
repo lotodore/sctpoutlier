@@ -48,13 +48,19 @@ download_with_git() {
   git -C "$target" -c advice.detachedHead=false checkout -q FETCH_HEAD
 }
 
-# Prints which version is about to be built, and whether it is the tested one.
+# Prints which version is about to be built, whether it is the tested one, and
+# which files have been edited since the download.
 # Usage: print_version <name> <tested version>
 print_version() {
   version=$(git -C "src/$1" rev-parse HEAD)
   echo "$1 version: $version"
   if [ "$version" != "$2" ]; then
     echo "NOTE: this $1 version has not been tested with this script"
+  fi
+  edited=$(git -C "src/$1" status --short)
+  if [ -n "$edited" ]; then
+    echo "NOTE: the $1 sources have been edited:"
+    echo "$edited"
   fi
 }
 

@@ -13,6 +13,8 @@ mod dcsctp;
 mod readme;
 mod usrsctp;
 
+pub use dcsctp::locked_release as locked_dcsctp_release;
+
 use std::collections::BTreeSet;
 use std::mem;
 use std::time::Duration;

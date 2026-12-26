@@ -54,6 +54,13 @@ check   testobj   no sctp.message of=old     # what this condition means
   about this implementation. The generator nevertheless creates the code for all
   implementations. The README and the heads of the code files say that the other ones are
   only a cross-check. What is said about dcsctp below applies to both versions of it.
+- **Affected version.** `affected`, between `link` and `testobj`, is optional and names a
+  version of this implementation with the bug, usually the commit directly before the fix:
+  a release (`affected 0.9.5.0`) or a complete commit ID with 40 digits. For `cppdcsctp`,
+  only a commit ID of WebRTC is possible. The README names the version. For dcsctp and
+  cppdcsctp, its commands also download it if it is not the one used by default. `build`
+  compares it with the version it has found, as far as this is known. This is only
+  information and never an error. A cross-check ignores `affected`.
 - **Actors.** `diagtool` and `testobj` work through their own lines from top to
   bottom, independently of each other. They only wait for each other at a `sync`.
   There is exactly one of each. `testobj2`, `diagtool2` and so on are reserved for

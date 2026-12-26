@@ -6,13 +6,20 @@ Template for the README.md of every generated test.
 {stack}                         implementation in the testobject, usrsctp, dcsctp or
                                 cppdcsctp
 {made_for}                      implementation the test was made for
+{affected}                      implementation and version with the bug
+{other_version}                 this version, if it has to be downloaded with git
 
 Text between "if" and "end" only appears if one of the listed cases applies:
 
 link               the specification contains a link
+affected           the specification names a version with the bug, not for a cross-check
 cross-check        the implementation is not the one the test was made for
 usrsctp, dcsctp, cppdcsctp
                    implementation in the testobject
+dcsctp-default, cppdcsctp-default
+                   the same, and the version that is used by default is fine
+dcsctp-other, cppdcsctp-other
+                   the same, but the bug needs {other_version}
 ipv4               the test uses 127.0.0.1, true for most tests
 two-ipv4           the test uses 127.0.0.1 and 127.0.0.2
 ipv6               the test uses ::1
@@ -102,6 +109,11 @@ reading with `diagtool.rs`.
 
 ## Build and run
 
+<!-- if affected -->
+The problem described above occurs with this version, others may already contain a fix:
+{affected}.
+
+<!-- end -->
 <!-- if usrsctp -->
 Requires Rust, a C compiler and an installed usrsctp.
 
@@ -116,12 +128,27 @@ cc -O2 -o testobject testobject.c testobject_base.c -lusrsctp -lpthread
 With Homebrew on Apple silicon, add `-I/opt/homebrew/include
 -L/opt/homebrew/lib` to the `cc` command.
 <!-- end -->
-<!-- if dcsctp -->
+<!-- if dcsctp-default -->
 Requires Rust. Cargo downloads dcsctp and the crates it needs from crates.io.
 
 ```
 rustc --edition 2024 -O -o diagtool diagtool.rs
 cargo build --release --locked
+
+./diagtool                     # in the first terminal
+./target/release/testobject    # in the second terminal
+```
+<!-- end -->
+<!-- if dcsctp-other -->
+Requires Rust and git. Cargo downloads the crates that dcsctp needs from crates.io, but
+uses dcsctp itself from the directory created by git.
+
+```
+git clone https://github.com/webrtc/dcsctp
+git -C dcsctp checkout {other_version}
+
+rustc --edition 2024 -O -o diagtool diagtool.rs
+cargo build --release --locked --config 'paths=["dcsctp"]'
 
 ./diagtool                     # in the first terminal
 ./target/release/testobject    # in the second terminal
@@ -139,7 +166,14 @@ run it:
 
 ```
 curl -fO https://raw.githubusercontent.com/lotodore/sctpoutlier/main/tools/build-cppdcsctp.sh
+<!-- end -->
+<!-- if cppdcsctp-default -->
 sh build-cppdcsctp.sh ~/cppdcsctp
+<!-- end -->
+<!-- if cppdcsctp-other -->
+sh build-cppdcsctp.sh ~/cppdcsctp {other_version}
+<!-- end -->
+<!-- if cppdcsctp -->
 ```
 
 Then build and run the test:
