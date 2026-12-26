@@ -54,6 +54,8 @@ sync    everything_sent
 check   diagtool  no sctp.data of=several_messages_002 before sctp.heartbeat                       # the message was not sent
 check   diagtool  no sctp.data rtx of=single_message_00001 before sctp.heartbeat                   # the message was not retransmitted
 check   diagtool  sctp.data rtx of=single_message_00001 before sctp.heartbeat                      # the message was retransmitted
+wait    diagtool  sctp.data of=single_message_00001 rtx>=1
+check   diagtool  sctp.data rtx>=2 of=single_message_00001 before sctp.heartbeat                   # the message was retransmitted twice
 check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=performed                 # the reset was performed
 check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=in_progress               # the reset was deferred
 wait    testobj   sctp.message of=held_back_message_01

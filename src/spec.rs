@@ -284,9 +284,11 @@ pub enum Action {
         name: String,
         path: Option<usize>,
     },
-    /// The opposite: the message is retransmitted before these HEARTBEATs.
+    /// The opposite: the message is retransmitted at least this often before these
+    /// HEARTBEATs.
     CheckRetransmitted {
         name: String,
+        times: u32,
         path: Option<usize>,
     },
     CheckUnacknowledged,
@@ -726,6 +728,9 @@ struct State {
     stopped_path: Option<usize>,
     /// Whether SACKs have been stopped or delayed.
     sack_changed: bool,
+    /// How many retransmissions of a message of the testobject the diagtool has waited
+    /// for.
+    retransmitted: HashMap<String, u32>,
     /// Messages of the testobject that are dropped. They are sent later.
     dropped: Vec<String>,
     /// Names of the messages with `max_rtx` or `max_lifetime`, and how many of them
@@ -1164,6 +1169,10 @@ impl State {
                 }
                 self.names
                     .insert(name.clone(), Named::Message { received: true });
+                if let Some(times) = retransmissions {
+                    let awaited = self.retransmitted.entry(name.clone()).or_default();
+                    *awaited = times.max(*awaited);
+                }
                 Action::WaitMessage {
                     name,
                     retransmissions,
@@ -1336,8 +1345,12 @@ impl State {
     fn check_diagtool(&mut self, items: &[Item]) -> Result<Action> {
         // check diagtool no sctp.data rtx of=last before sctp.heartbeat
         if let [Item::Word("no"), rest @ ..] = items {
-            let args = Args::new(rest)?;
+            let mut args = Args::new(rest)?;
             ensure!(args.command == "sctp.data", "expected `no sctp.data`");
+            ensure!(
+                args.optional_with("rtx", ">=")?.is_none(),
+                "`no sctp.data` only knows `rtx` without a number"
+            );
             return self.check_before_heartbeat(args, false);
         }
         let mut args = Args::new(items)?;
@@ -1391,13 +1404,24 @@ impl State {
         if let Some(path) = path {
             self.need_path(path)?;
         }
-        let action = if args.word("rtx") {
+        let times = match args.optional_with("rtx", ">=")? {
+            Some(times) => Some(number("rtx", times)?),
+            None => args.word("rtx").then_some(1),
+        };
+        ensure!(times != Some(0), "`rtx` must be at least 1");
+        let action = if let Some(times) = times {
             ensure!(
                 self.names[&name] == Named::Message { received: true },
                 "`wait diagtool sctp.data of={name}` must be above this check"
             );
+            // Only HEARTBEATs after this retransmission count, so it has to be there.
+            let before = times - 1;
+            ensure!(
+                self.retransmitted.get(&name).copied().unwrap_or(0) >= before,
+                "`wait diagtool sctp.data of={name} rtx>={before}` must be above this check"
+            );
             match expected {
-                true => Action::CheckRetransmitted { name, path },
+                true => Action::CheckRetransmitted { name, times, path },
                 false => Action::CheckNotRetransmitted { name, path },
             }
         } else {
@@ -2062,6 +2086,8 @@ mod tests {
             "check testobj sctp.status unack>=1 # x",
             "check diagtool no sctp.data rtx of=m before sctp.heartbeat # x",
             "check diagtool sctp.data rtx of=m before sctp.heartbeat # x",
+            "wait diagtool sctp.data of=m rtx>=1\n\
+             check diagtool sctp.data rtx>=2 of=m before sctp.heartbeat # x",
             "check diagtool no sctp.data of=m before sctp.heartbeat # x",
             "wait testobj sctp.message of=a or sctp.ended\ncheck testobj no sctp.message of=a # x",
             "send diagtool sctp.data sid=0 as b\nwait testobj sctp.message of=b\n\
@@ -2079,6 +2105,27 @@ mod tests {
         );
         assert!(error("check diagtool no sctp.data of=m # x").contains("needs `before"));
         assert!(error("check diagtool sctp.data rtx of=m # x").contains("needs `before"));
+        let retransmitted =
+            |rtx: &str| format!("check diagtool sctp.data {rtx} of=m before sctp.heartbeat # x");
+        assert!(error(&retransmitted("rtx>=0")).contains("must be at least 1"));
+        assert!(error(&retransmitted("rtx=2")).contains("`rtx` needs `>=`"));
+        assert!(error(&retransmitted("rtx rtx>=1")).contains("does not know `rtx`"));
+        // Every retransmission before the last one has to be awaited.
+        for (above, times) in [("", 2), ("wait diagtool sctp.data of=m rtx>=1\n", 3)] {
+            let check = format!("{above}{}", retransmitted(&format!("rtx>={times}")));
+            let missing = format!("of=m rtx>={}` must be above", times - 1);
+            assert!(error(&check).contains(&missing));
+        }
+        assert!(
+            error(&retransmitted("rtx>=2").replace("sctp.data", "no sctp.data"))
+                .contains("only knows `rtx` without a number")
+        );
+        // Without a number, it is the same as with 1.
+        let last_action = |rtx: &str| {
+            let spec = parse(&format!("{body}{}\n", retransmitted(rtx))).unwrap();
+            format!("{:?}", spec.statements().last().unwrap().action)
+        };
+        assert_eq!(last_action("rtx"), last_action("rtx>=1"));
         assert!(
             error("check diagtool sctp.data of=m before sctp.heartbeat # x")
                 .contains("needs `rtx`")

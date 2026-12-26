@@ -968,6 +968,57 @@ impl Diagtool {
         let next = next.ok_or("timeout, neither a retransmission nor two HEARTBEATs")?;
         Ok(next.kind == DATA)
     }
+
+    /// Whether the DATA with this TSN is retransmitted `times` times before the
+    /// testobject sends a HEARTBEAT on each path, which shows that it had nothing to
+    /// send. Only HEARTBEATs after retransmission number `times` - 1 count.
+    pub fn is_retransmitted_again_before_heartbeat(
+        &mut self,
+        tsn: u32,
+        times: u32,
+    ) -> Result<bool, String> {
+        let number_of_paths = self.sockets.len();
+        let mut copies = 0; // including the original
+        let mut idle_paths = BTreeSet::new();
+        let next = self.find_chunk(0, TIMEOUT, |c| {
+            if c.kind == DATA && c.tsn() == tsn {
+                copies += 1;
+            }
+            if copies == times && c.kind == HEARTBEAT {
+                idle_paths.insert(c.path);
+            }
+            copies > times || idle_paths.len() == number_of_paths
+        })?;
+        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
+        Ok(next.kind == DATA)
+    }
+
+    /// Whether the DATA with this TSN is retransmitted `times` times on any path before
+    /// the second HEARTBEAT on the given one. Only HEARTBEATs after retransmission number
+    /// `times` - 1 count.
+    ///
+    /// The first one may already have been due when the DATA was sent on another path.
+    /// Before the second one, there was enough time to change the path.
+    pub fn is_retransmitted_again_before_second_heartbeat(
+        &mut self,
+        tsn: u32,
+        times: u32,
+        path: usize,
+    ) -> Result<bool, String> {
+        let mut copies = 0; // including the original
+        let mut heartbeats = 0;
+        let next = self.find_chunk(0, TIMEOUT, |c| {
+            if c.kind == DATA && c.tsn() == tsn {
+                copies += 1;
+            }
+            if copies == times && c.kind == HEARTBEAT && c.path == path {
+                heartbeats += 1;
+            }
+            copies > times || heartbeats == 2
+        })?;
+        let next = next.ok_or("timeout, neither a retransmission nor two HEARTBEATs")?;
+        Ok(next.kind == DATA)
+    }
 //# else
     /// Whether the DATA with this TSN is retransmitted before the testobject sends
     /// a HEARTBEAT, which shows that it had nothing to send. Earlier HEARTBEATs do
@@ -979,6 +1030,25 @@ impl Diagtool {
                 copies += 1;
             }
             copies > 1 || (copies == 1 && c.kind == HEARTBEAT)
+        })?;
+        let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
+        Ok(next.kind == DATA)
+    }
+
+    /// Whether the DATA with this TSN is retransmitted `times` times before the
+    /// testobject sends a HEARTBEAT, which shows that it had nothing to send. Earlier
+    /// HEARTBEATs do not count, only those after retransmission number `times` - 1.
+    pub fn is_retransmitted_again_before_heartbeat(
+        &mut self,
+        tsn: u32,
+        times: u32,
+    ) -> Result<bool, String> {
+        let mut copies = 0; // including the original
+        let next = self.find_chunk(0, TIMEOUT, |c| {
+            if c.kind == DATA && c.tsn() == tsn {
+                copies += 1;
+            }
+            copies > times || (copies == times && c.kind == HEARTBEAT)
         })?;
         let next = next.ok_or("timeout, neither a retransmission nor a HEARTBEAT")?;
         Ok(next.kind == DATA)

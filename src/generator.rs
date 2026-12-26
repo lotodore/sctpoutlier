@@ -539,11 +539,17 @@ fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
                 format!("!diagtool.is_retransmitted_before_second_heartbeat({name}_tsn, {path})?;")
             }
         },
-        Action::CheckRetransmitted { name, path } => match path {
-            None => format!("diagtool.is_retransmitted_before_heartbeat({name}_tsn)?;"),
-            Some(path) => {
+        Action::CheckRetransmitted { name, times, path } => match (times, path) {
+            (1, None) => format!("diagtool.is_retransmitted_before_heartbeat({name}_tsn)?;"),
+            (1, Some(path)) => {
                 format!("diagtool.is_retransmitted_before_second_heartbeat({name}_tsn, {path})?;")
             }
+            (_, None) => {
+                format!("diagtool.is_retransmitted_again_before_heartbeat({name}_tsn, {times})?;")
+            }
+            (_, Some(path)) => format!(
+                "diagtool.is_retransmitted_again_before_second_heartbeat({name}_tsn, {times}, {path})?;"
+            ),
         },
         Action::CheckUnacknowledged => {
             before.push("let status = diagtool.wait_report(&[\"status\"])?;".to_owned());
@@ -569,7 +575,10 @@ fn condition_name(action: &Action) -> String {
         Action::CheckNotDelivered(name) => format!("{name}_not_delivered"),
         Action::CheckNotSent { name, .. } => format!("{name}_not_sent"),
         Action::CheckNotRetransmitted { name, .. } => format!("{name}_not_retransmitted"),
-        Action::CheckRetransmitted { name, .. } => format!("{name}_retransmitted"),
+        Action::CheckRetransmitted { name, times: 1, .. } => format!("{name}_retransmitted"),
+        Action::CheckRetransmitted { name, times, .. } => {
+            format!("{name}_retransmitted_{times}_times")
+        }
         Action::CheckUnacknowledged => "data_unacknowledged".to_owned(),
         Action::CheckSkippedSsn(name) => format!("{name}_ssn_not_reported"),
         Action::CheckCrash(_) => "testobject_crashed".to_owned(),

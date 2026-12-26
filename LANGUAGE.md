@@ -128,7 +128,7 @@ without `check` always ends with `NOT REPRODUCED`.
 | `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | the stream reset was answered like this |
 | `check diagtool no sctp.data of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not the message |
 | `check diagtool no sctp.data rtx of=<name> before sctp.heartbeat [path=<n>]` | a HEARTBEAT comes first, not a retransmission of the message |
-| `check diagtool sctp.data rtx of=<name> before sctp.heartbeat [path=<n>]` | the opposite: a retransmission of the message comes first, not a HEARTBEAT |
+| `check diagtool sctp.data rtx[>=<n>] of=<name> before sctp.heartbeat [path=<n>]` | the opposite: a retransmission of the message comes first, not a HEARTBEAT. With a number, the message has to be retransmitted at least this often |
 | `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
 | `check testobj no sctp.message of=<name>` | the application has not received the message |
 | `check testobj sctp.status unack>=1` | the implementation under test reports unacknowledged data |
@@ -143,10 +143,17 @@ error.
 
 - Without `rtx`, a `sync` directly above is required, after the line that sends the
   message. Only a HEARTBEAT after this point counts.
-- With `rtx`, `wait diagtool sctp.data of=<name>` is required above.
+- With `rtx`, `wait diagtool sctp.data of=<name>` is required above. Only a HEARTBEAT after
+  the first transmission of the message counts.
 - `check diagtool sctp.data rtx` is for a retransmission that must not happen. If every
   correct implementation retransmits the message, use `wait diagtool sctp.data of=<name>
   rtx>=1` instead, which ends with an error if nothing comes.
+- `rtx>=2` is for a message that has to be retransmitted once, but not again. This needs two
+  lines: `wait diagtool sctp.data of=<name> rtx>=1` waits for the correct retransmission, and
+  below it, `check` with `rtx>=2` decides whether another one follows. Only a HEARTBEAT after
+  the correct retransmission counts. The number in `wait` is always one less than in `check`:
+  if two retransmissions are correct, it is `rtx>=2` in `wait` and `rtx>=3` in `check`.
+  `rtx` without a number is the same as `rtx>=1`.
 - `check testobj no sctp.message of=<name>` requires a `wait testobj` above: for the
   same message `or sctp.ended`, or for a message that was sent later.
 - `check diagtool sctp.forward_tsn` waits until a FORWARD-TSN skips the message. The
