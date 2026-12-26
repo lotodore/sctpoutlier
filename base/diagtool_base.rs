@@ -77,6 +77,8 @@ const SUPPORTED_EXTENSIONS: u16 = 0x8008;
 
 /// Flags of a DATA chunk that contains a whole message, not just a fragment.
 const WHOLE_MESSAGE: u8 = 3;
+/// Flag of a DATA chunk whose message does not wait for others. Its SSN has no meaning.
+const UNORDERED: u8 = 4;
 
 /// Result of a test that ran to its end.
 pub enum Outcome {
@@ -182,6 +184,13 @@ impl Chunk {
     /// Describes the chunk in one line, for the log.
     fn describe(&self) -> String {
         match self.kind {
+//# if sends_unordered
+            DATA if self.flags & UNORDERED != 0 => {
+                let [sid, _] = self.sid_and_ssn();
+                let (tsn, text) = (self.tsn(), self.text_from(12));
+                format!("DATA tsn={tsn} sid={sid} unordered \"{text}\"")
+            }
+//# end
             DATA => {
                 let [sid, ssn] = self.sid_and_ssn();
                 let (tsn, text) = (self.tsn(), self.text_from(12));
@@ -585,6 +594,14 @@ impl Diagtool {
         let (kind, flags) = (DATA, WHOLE_MESSAGE);
         Chunk { kind, flags, value }
 //# end
+    }
+
+    /// Like `data`, but creates an unordered message. The receiver does not look at its
+    /// SSN and delivers it without waiting for other messages of the stream.
+    pub fn unordered_data(&mut self, sid: u16, text: &str) -> Chunk {
+        let mut chunk = self.data(sid, 0, text);
+        chunk.flags |= UNORDERED;
+        chunk
     }
 
     /// Tells the testobject that the given streams of this program start again

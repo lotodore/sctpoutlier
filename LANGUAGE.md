@@ -80,8 +80,8 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
 | `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets) and `forward_tsn` (abandoned messages). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association |
-| `send diagtool sctp.data sid=<n> [ssn=<n>] as <name> [path=<n>]` | send a message |
-| `hold diagtool sctp.data sid=<n> [ssn=<n>] as <name>` | assign the TSN of a message, but do not send it yet |
+| `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] as <name> [path=<n>]` | send a message, see below |
+| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] as <name>` | assign the TSN of a message, but do not send it yet |
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
 | `send diagtool sctp.reconfig out_reset sids=<n>,… last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
 | `stop diagtool sctp.sack` | do not acknowledge anything from now on |
@@ -149,6 +149,17 @@ run ends with an error.
 before it ends on its own. If the control connection closes without such a report, it has
 crashed. A failed function call in the testobject is therefore an error of the test, not
 a crash. In all other tests, any unexpected end of the testobject is an error.
+
+**Sequence numbers.** The diagtool counts the messages on every stream itself, starting with
+SSN 0, and again after a reset of the stream.
+
+- `ssn=` sets the number of this message, the next ones continue from there.
+- `unordered=on` sends an unordered message. The receiver delivers it without waiting for
+  others of the stream. It has a TSN, but no SSN, and does not count for the next ones.
+
+**The association ends too early.** `wait testobj sctp.message` without `or sctp.ended` then
+ends the run with an error. With it, the test goes on and the conditions decide. Use it only
+if the end of the association is a possible effect of the bug.
 
 **Lost and abandoned messages.** `max_rtx` needs `ext=forward_tsn`.
 

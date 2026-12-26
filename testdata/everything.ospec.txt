@@ -19,6 +19,7 @@ connect diagtool
 # Data and stream resets.
 hold    diagtool  sctp.data sid=1 as held_back_message_01
 send    diagtool  sctp.data sid=1 as last_message_of_test
+send    diagtool  sctp.data sid=1 unordered=on as unordered_message_01
 release diagtool  held_back_message_01
 wait    diagtool  sctp.sack cum_tsn>=last_message_of_test.tsn
 send    diagtool  sctp.reconfig out_reset sids=1,2,3,4 last_tsn=last_message_of_test.tsn as reset_of_all_streams

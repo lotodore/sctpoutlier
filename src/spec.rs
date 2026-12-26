@@ -163,7 +163,8 @@ pub enum Action {
     SendData {
         name: String,
         sid: u16,
-        ssn: u16,
+        /// `None` if the message is unordered.
+        ssn: Option<u16>,
         hold: bool,
         /// Paths are counted from 1.
         path: usize,
@@ -531,6 +532,8 @@ fn paragraphs(lines: &[&str]) -> Paragraphs {
 struct Args<'a> {
     command: &'a str,
     items: Vec<Item<'a>>,
+    /// The fields the statement could have, for the error message.
+    known: Vec<String>,
 }
 
 impl<'a> Args<'a> {
@@ -545,7 +548,12 @@ impl<'a> Args<'a> {
     /// For verbs that stand alone, such as `sync`.
     fn of_verb(command: &'a str, items: &[Item<'a>]) -> Self {
         let items = items.to_vec();
-        Self { command, items }
+        let known = Vec::new();
+        Self {
+            command,
+            items,
+            known,
+        }
     }
 
     /// Takes a plain word if it is there.
@@ -566,6 +574,7 @@ impl<'a> Args<'a> {
 
     /// Takes the value of a comparison if it is there.
     fn optional_with(&mut self, wanted_key: &str, wanted_op: &str) -> Result<Option<&'a str>> {
+        self.known.push(wanted_key.to_owned());
         let position = self
             .items
             .iter()
@@ -597,7 +606,13 @@ impl<'a> Args<'a> {
         match self.items.first() {
             None => Ok(()),
             Some(Item::Word(word)) => bail!("`{}` does not know `{word}`", self.command),
-            Some(Item::Field { key, .. }) => bail!("`{}` has no field `{key}`", self.command),
+            Some(Item::Field { key, .. }) => {
+                let known = match self.known.is_empty() {
+                    true => String::new(),
+                    false => format!(", only `{}`", self.known.join("`, `")),
+                };
+                bail!("`{}` has no field `{key}`{known}", self.command)
+            }
         }
     }
 }
@@ -924,12 +939,18 @@ impl State {
             ("send" | "hold", "sctp.data") => {
                 let name = self.new_name(&mut args)?;
                 let sid = self.stream(args.required("sid")?)?;
-                let next_ssn = self.next_ssn.entry(sid).or_default();
-                let ssn = match args.optional("ssn")? {
-                    Some(ssn) => number("ssn", ssn)?,
-                    None => *next_ssn,
+                let ssn = match (args.optional("ssn")?, args.optional("unordered")?) {
+                    (None, Some("on")) => None,
+                    (Some(_), Some("on")) => {
+                        bail!("an unordered message has no `ssn`")
+                    }
+                    (_, Some(_)) => bail!("`unordered` can only be `on`"),
+                    (Some(ssn), None) => Some(number("ssn", ssn)?),
+                    (None, None) => Some(*self.next_ssn.entry(sid).or_default()),
                 };
-                *next_ssn = ssn.wrapping_add(1);
+                if let Some(ssn) = ssn {
+                    self.next_ssn.insert(sid, ssn.wrapping_add(1));
+                }
                 let hold = verb == "hold";
                 // A held message gets its path when it is released.
                 let path = if hold {
@@ -1599,6 +1620,7 @@ mod tests {
              send diagtool sctp.data sid=2 as c\n\
              send diagtool sctp.reconfig out_reset sids=1 last_tsn=b.tsn as r\n\
              send diagtool sctp.data sid=1 as d\nsend diagtool sctp.data sid=1 ssn=7 as e\n\
+             send diagtool sctp.data sid=1 unordered=on as g\n\
              send diagtool sctp.data sid=1 as f\n",
         )
         .unwrap();
@@ -1609,7 +1631,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(numbers, [0, 1, 0, 0, 7, 8]);
+        let ordered = |ssn| Some(ssn);
+        assert_eq!(numbers[..5], [0, 1, 0, 0, 7].map(ordered));
+        assert_eq!(numbers[5..], [None, Some(8)]);
+
+        let unordered = "send diagtool sctp.data sid=1 as a unordered";
+        assert!(error(&format!("{unordered}=on ssn=1")).contains("has no `ssn`"));
+        assert!(error(&format!("{unordered}=off")).contains("can only be `on`"));
     }
 
     #[test]
@@ -1620,7 +1648,7 @@ mod tests {
         );
         assert!(
             error("\nsend diagtool sctp.data sid=1 sdi=1 as a")
-                .contains("line 12: `sctp.data` has no field `sdi`")
+                .contains("line 12: `sctp.data` has no field `sdi`, only `log`, `sid`, `ssn`, `unordered`, `path`")
         );
         assert!(error("send diagtool sctp.data sid=").contains("line 11: syntax error"));
         assert!(error("send diagtool sctp.data as a").contains("`sctp.data` needs `sid=…`"));

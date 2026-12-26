@@ -401,7 +401,11 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             hold,
             path,
         } => {
-            let mut code = assign(name, &format!("diagtool.data({sid}, {ssn}, \"{name}\");"));
+            let call = match ssn {
+                Some(ssn) => format!("diagtool.data({sid}, {ssn}, \"{name}\");"),
+                None => format!("diagtool.unordered_data({sid}, \"{name}\");"),
+            };
+            let mut code = assign(name, &call);
             if !hold {
                 code.push(send(name, *path));
             }

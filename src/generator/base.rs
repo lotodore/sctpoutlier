@@ -43,6 +43,7 @@ fn applies(case: &str, spec: &Spec) -> bool {
         ),
         // DATA from the diagtool
         "sends_data" => any(|a| matches!(a, SendData { .. })),
+        "sends_unordered" => any(|a| matches!(a, SendData { ssn: None, .. })),
         "sends_reset" => any(|a| matches!(a, ResetStreams { .. })),
         // DATA from the testobject
         "receives_data" => any(|a| matches!(a, Send { .. } | Flood { .. } | SetSack(_) | Drop(_))),
