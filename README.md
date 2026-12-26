@@ -21,7 +21,7 @@ reproduce one of them.
 Requires Rust.
 
 ```
-cargo install --git https://github.com/lotodore/sctpoutlier
+cargo install --git https://github.com/lotodore/sctpoutlier sctpoutlier
 ```
 
 This installs `cargo outlier`. It works in every directory that contains `testspecs/`, and
