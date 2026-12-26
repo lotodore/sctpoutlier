@@ -1,7 +1,7 @@
 sctpoutlier 1
 test    ipv6
 title   Messages are delivered over IPv6
-testobj usrsctp
+testobj dcsctp
 
 # Self test of sctpoutlier, not a bug. Both sides only use IPv6. The testobject
 # receives a message and sends one, so the conditions are never fulfilled and the

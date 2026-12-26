@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+//# if ipv6
+//! An SCTP server based on dcsctp. It only talks to ::1 and 127.0.0.1 and reports
+//! to the diagtool what the application sees. The tests share this code, but every
+//! one only contains the parts it needs.
+//# else
 //! An SCTP server based on dcsctp. It only talks to 127.0.0.1 and reports to the
 //! diagtool what the application sees. The tests share this code, but every one
 //! only contains the parts it needs.
+//# end
 //!
 //! dcsctp does not open any network sockets, has no threads and no clock.
 //! `process_event` hands it the packets of the diagtool and the current time, and
@@ -22,8 +28,13 @@ use std::time::{Duration, Instant};
 // Addresses. All of them are local, nothing leaves this computer. The SCTP port is
 // 5000, the default of dcsctp.
 const CONTROL_ADDR: &str = "127.0.0.1:9898"; // TCP, connection to the diagtool
+//# if ipv6
+const DIAGTOOL_ADDR: &str = "[::1]:9899"; // SCTP over UDP, the diagtool
+const TESTOBJECT_ADDR: &str = "[::1]:9900"; // SCTP over UDP, this program
+//# else
 const DIAGTOOL_ADDR: &str = "127.0.0.1:9899"; // SCTP over UDP, the diagtool
 const TESTOBJECT_ADDR: &str = "127.0.0.1:9900"; // SCTP over UDP, this program
+//# end
 
 /// Size of the receive buffer. Larger than any UDP packet (65507 bytes).
 const MAX_PACKET_SIZE: usize = 65536;

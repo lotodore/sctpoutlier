@@ -94,7 +94,7 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup testobj sctp.heartbeat=<time>` | send a HEARTBEAT after this time without sending anything else |
 | `setup testobj sctp.nodelay=on` | no Nagle algorithm. dcsctp has none |
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
-| `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Only possible with usrsctp |
+| `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
 | `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets) and `forward_tsn` (abandoned messages). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association |
 | `send diagtool sctp.data sid=<n> [ssn=<n>] as <name> [path=<n>]` | send a message |
@@ -294,8 +294,8 @@ expected result. A self test must have the same result with every correct SCTP s
 and also with the known bugs. Its description says that it is not a bug.
 
 The header says `testobj dcsctp`, so that no C compiler is needed. Only a test that
-dcsctp cannot run, with IPv6 or several paths, says `testobj usrsctp`. The self test
-uses dcsctp unless `--testobj` selects a different stack.
+dcsctp cannot run, with several paths, says `testobj usrsctp`. The self test uses dcsctp
+unless `--testobj` selects a different stack.
 
 A test is skipped if the stack cannot run it, or if the computer does not have one of its
 addresses. The table and the last line say so. Self tests for two paths therefore use `ipv4,ipv6`.

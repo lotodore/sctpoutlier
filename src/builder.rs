@@ -56,7 +56,7 @@ impl Test {
         let stack = stack.unwrap_or(loaded.spec.stack);
         ensure!(
             loaded.spec.supports(stack),
-            "{} uses `sctp.addrs`, which {stack} does not support",
+            "{} uses two addresses, which {stack} does not support",
             loaded.spec.name
         );
         Ok(Self {

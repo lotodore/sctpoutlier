@@ -148,8 +148,8 @@ known, so they remain useful when all bugs are fixed: the tests in
 with `ERROR`. The tests in `testspecs/` run once and only have to end without an
 error. The exit code is 0 if all results are as expected.
 
-dcsctp skips the four tests with IPv6 or several paths, because it leaves the network to
-the application and knows no addresses. A test is also skipped if the computer does not
+dcsctp skips the three tests with several paths, because it leaves the network to the
+application and knows no addresses. A test is also skipped if the computer does not
 have the addresses it needs. On macOS and FreeBSD, this is usually the case for
 `multihoming`. The self tests for two paths use 127.0.0.1 and ::1 and run without any
 preparation.
@@ -180,10 +180,10 @@ does not upload anything.
 
 ## Limitations
 
-A single computer only, IPv6 and several paths only with usrsctp, the diagtool is always
-the client, and there are no loss models yet. The programs are tested on macOS and
-Linux, IPv6 and several paths only on macOS. They also compile and link for FreeBSD, but
-have never been run there.
+A single computer only, several paths only with usrsctp, the diagtool is always the
+client, and there are no loss models yet. The programs are tested on macOS and Linux,
+IPv6 and several paths only on macOS. They also compile and link for FreeBSD, but have
+never been run there.
 
 ## Origin
 

@@ -57,6 +57,7 @@ fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
         "two-ipv4" => spec.addresses == Addresses::TwoIpv4,
         "ipv6" => spec.addresses == Addresses::Ipv6,
         "ipv4-and-ipv6" => spec.addresses == Addresses::Ipv4AndIpv6,
+        "usrsctp-opens-port" => stack == Stack::Usrsctp && spec.addresses != Addresses::default(),
         "bug" => has_checks(spec),
         "no-bug" => !has_checks(spec),
         _ => panic!("unknown case `{case}`"),
@@ -106,6 +107,15 @@ mod tests {
         assert_eq!(text, format!("{head}small with usrsctp\n{end}"));
         let text = render(template, &spec(), Stack::Dcsctp);
         assert_eq!(text, format!("{head}{end}"));
+    }
+
+    #[test]
+    fn only_usrsctp_opens_its_port_itself() {
+        let text = include_str!("../../selftests/not_reproduced/ipv6.ospec.txt");
+        let spec = Spec::parse(text).unwrap();
+        let opens_port = |stack| readme(&spec, stack).contains("has to open its UDP port");
+        assert!(opens_port(Stack::Usrsctp));
+        assert!(!opens_port(Stack::Dcsctp));
     }
 
     #[test]

@@ -15,6 +15,7 @@ ipv4               the test uses 127.0.0.1, true for most tests
 two-ipv4           the test uses 127.0.0.1 and 127.0.0.2
 ipv6               the test uses ::1
 ipv4-and-ipv6      the test uses 127.0.0.1 and ::1
+usrsctp-opens-port the stack is usrsctp and not only 127.0.0.1 is used
 bug, no-bug        the test has a condition or not
 
 All comments, including this one, are missing in the generated files.
@@ -54,7 +55,7 @@ The expected result is NOT REPRODUCED.
   sent over UDP, ports 9899 and 9900. ::1 is missing if IPv6 is switched off, for
   example in some containers.
 <!-- end -->
-<!-- if two-ipv4, ipv6, ipv4-and-ipv6 -->
+<!-- if usrsctp-opens-port -->
 - In this test, usrsctp has to open its UDP port 9900 itself. It is then open on all
   network interfaces while the testobject is running, but the testobject only accepts
   associations at the addresses above.

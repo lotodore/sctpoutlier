@@ -484,7 +484,7 @@ impl Spec {
         };
         ensure!(
             spec.supports(stack),
-            "{stack} does not support `sctp.addrs`"
+            "{stack} does not support two addresses"
         );
         Ok(spec)
     }
@@ -494,9 +494,9 @@ impl Spec {
     }
 
     /// Whether the test can run with this stack. dcsctp leaves the network to the
-    /// application and does not know any addresses.
+    /// application and does not know any addresses, so it cannot use several paths.
     pub fn supports(&self, stack: Stack) -> bool {
-        stack == Stack::Usrsctp || self.addresses == Addresses::default()
+        stack == Stack::Usrsctp || self.addresses.list().len() == 1
     }
 }
 
@@ -1761,8 +1761,9 @@ mod tests {
         let mixed = two.replace("addrs=2", "addrs=ipv4,ipv6");
         let spec = Spec::parse(&format!("{mixed}{send} path=2")).unwrap();
         assert_eq!(spec.addresses.list(), ["127.0.0.1", "::1"]);
+        assert!(!spec.supports(Stack::Dcsctp));
         let ipv6 = two.replace("addrs=2", "addrs=ipv6");
-        assert!(!Spec::parse(&ipv6).unwrap().supports(Stack::Dcsctp));
+        assert!(Spec::parse(&ipv6).unwrap().supports(Stack::Dcsctp));
         assert!(error(&format!("{ipv6}{send} path=1")).contains("needs two addresses"));
         assert!(error(&two.replace("addrs=2", "addrs=ipv6,ipv4")).contains("can only be `2`"));
         assert!(error(&two.replace("usrsctp", "dcsctp")).contains("dcsctp does not support"));

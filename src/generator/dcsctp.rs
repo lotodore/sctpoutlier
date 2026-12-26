@@ -127,6 +127,9 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
             "// Nothing to do, dcsctp accepts stream resets by default.".to_owned()
         }
         Action::DisableNagle => "// Nothing to do, dcsctp has no such option.".to_owned(),
+        Action::SetAddresses(_) => {
+            "// Nothing to do here, see `TESTOBJECT_ADDR` in testobject_base.rs.".to_owned()
+        }
         Action::SetRto(rto) => {
             parts.rto = Some(*rto);
             parts.duration = true;
