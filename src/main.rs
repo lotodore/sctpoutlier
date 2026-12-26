@@ -9,6 +9,8 @@ mod runner;
 mod selftest;
 mod spec;
 
+use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,7 +25,10 @@ use spec::{Spec, Stack};
 const USAGE: &str = "\
 Usage: cargo outlier <command>
 
-  check <file.ospec.txt>        check a specification and print its hash
+  language                      describe the language of the specifications
+  check <file.ospec.txt>...     check a specification and print its hash
+  check --all                   check all specifications in testspecs/, and that the code
+                                in generated/testcode/ is exactly what belongs to them
   generate <test>... | --all    generate the code of a test
   build <test>... | --all       build diagtool and testobject of a test, and generate
                                 the code if there is none yet
@@ -31,14 +36,14 @@ Usage: cargo outlier <command>
         --dcsctp <directory>    source code of dcsctp to use instead of the version
                                 from crates.io
         --dry-run               only print the commands
-  run <test>                    run a test that has been built
+  run <test>... | --all         run a test that has been built
         --repeat <n>            number of runs, default 1
         --expect reproduced     exit code 0 if the bug occurs at least once (default)
         --expect fixed          exit code 0 if the bug does not occur
   clean <test>...               delete programs and logs of a test, for all stacks
   gist <test>                   collect the files to publish, without uploading them
-  selftest                      check that everything works, with dcsctp, which needs
-                                no C compiler, or with --testobj usrsctp
+  selftest                      check sctpoutlier itself, in its own directory. Uses
+                                dcsctp, which needs no C compiler, or --testobj usrsctp
         --usrsctp <prefix>      location of usrsctp
         --dcsctp <directory>    source code of dcsctp
 
@@ -50,6 +55,8 @@ Exit codes: 0 expectation met, 1 expectation not met, 2 error";
 
 /// How much of the hash the generated code contains.
 const HASH_DIGITS: usize = 8;
+
+const LANGUAGE: &str = include_str!("../LANGUAGE.md");
 
 struct LoadedSpec {
     spec: Spec,
@@ -105,7 +112,11 @@ fn execute() -> Result<ExitCode> {
     let mut expect = runner::Expect::Reproduced;
     let mut stack = None;
 
-    let mut args = lexopt::Parser::from_env();
+    // `cargo outlier check` starts `cargo-outlier outlier check`.
+    let args = env::args_os().skip(1);
+    let is_name = |(i, arg): &(usize, OsString)| *i == 0 && arg == "outlier";
+    let args = args.enumerate().skip_while(is_name).map(|(_, arg)| arg);
+    let mut args = lexopt::Parser::from_args(args);
     while let Some(arg) = args.next()? {
         match arg {
             Long("all") => all = true,
@@ -126,6 +137,8 @@ fn execute() -> Result<ExitCode> {
     }
 
     match command.as_deref() {
+        Some("language") => print!("{LANGUAGE}"),
+        Some("check") if all => builder::check_all(Path::new("."))?,
         Some("check") => {
             ensure!(!names.is_empty(), "check needs a file\n\n{USAGE}");
             for name in &names {
@@ -161,11 +174,17 @@ fn execute() -> Result<ExitCode> {
             builder::gist(&Test::load(name, stack)?)?;
         }
         Some("run") => {
-            let [name] = &names[..] else {
-                bail!("run needs the name of exactly one test\n\n{USAGE}");
-            };
+            if all {
+                names = builder::all_tests()?;
+            }
+            ensure!(!names.is_empty(), "run needs the name of a test\n\n{USAGE}");
             ensure!(repeat > 0, "--repeat must be at least 1");
-            return runner::run(&Test::load(name, stack)?, repeat, expect);
+            let mut worst = 0;
+            for name in &names {
+                let code = runner::run(&Test::load(name, stack)?, repeat, expect)?;
+                worst = worst.max(code);
+            }
+            return Ok(ExitCode::from(worst));
         }
         Some("clean") => {
             for name in &names {

@@ -6,6 +6,11 @@ description = "Checks, builds and runs sctpoutlier tests"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# Cargo finds a program with this name as `cargo outlier`.
+[[bin]]
+name = "cargo-outlier"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 lexopt = "0.3"

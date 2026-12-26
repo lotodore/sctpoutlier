@@ -7,7 +7,7 @@ use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -59,8 +59,8 @@ impl fmt::Display for Outcome {
 }
 
 /// Runs the test and prints the summary. Stops at the first error, because it
-/// would most likely occur in every further run.
-pub fn run(test: &Test, repeat: u32, expect: Expect) -> Result<ExitCode> {
+/// would most likely occur in every further run. Returns the exit code.
+pub fn run(test: &Test, repeat: u32, expect: Expect) -> Result<u8> {
     for path in ["diagtool", "testobject"].map(|side| test.program(side)) {
         ensure!(
             path.is_file(),
@@ -102,11 +102,11 @@ pub fn run(test: &Test, repeat: u32, expect: Expect) -> Result<ExitCode> {
         test.name(),
         test.stack
     );
-    Ok(ExitCode::from(match (errors, expect) {
+    Ok(match (errors, expect) {
         (1.., _) => 2,
         (0, Expect::Reproduced) => u8::from(reproduced == 0),
         (0, Expect::Fixed) => u8::from(reproduced > 0),
-    }))
+    })
 }
 
 pub fn keep_log(path: &Path, log: &str) -> Result<()> {

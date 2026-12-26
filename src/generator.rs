@@ -761,7 +761,6 @@ mod tests {
             "selftests/reproduced",
             "selftests/not_reproduced",
             "selftests/error",
-            "testspecs",
         ] {
             for file in spec_files(Path::new(dir)).unwrap() {
                 texts.push(std::fs::read_to_string(file).unwrap());

@@ -2,8 +2,7 @@
 
 //! Checks the whole chain, from the specification to the result of a run. The
 //! specifications in `selftests` do not contain a bug of a stack, so their results
-//! stay the same when bugs are fixed. The tests in `testspecs` only have to run
-//! without an error, whether they reproduce something or not.
+//! stay the same when bugs are fixed.
 
 use std::fs;
 use std::net::UdpSocket;
@@ -22,8 +21,7 @@ const SELFTESTS: [(&str, Outcome); 3] = [
     ("selftests/not_reproduced", Outcome::NotReproduced),
     ("selftests/error", Outcome::Error),
 ];
-const TESTSPECS: &str = "testspecs";
-/// Code and programs are always created anew, separate from those of the tests.
+/// Code and programs are always created anew.
 const ROOT: &str = "generated/selftest";
 
 /// Runs everything once with one stack. The exit code is 0 if all results are as
@@ -50,13 +48,9 @@ pub fn run(stack: Stack, options: &Options) -> Result<ExitCode> {
         builder::build(&test, options)?;
         builder::remove_logs(&test)?;
         let (outcome, log) = runner::run_once(&test)?;
-        let passed = match expected {
-            Some(expected) => outcome == expected,
-            None => outcome != Outcome::Error,
-        };
+        let passed = outcome == expected;
         let path = test.log_file(&outcome.to_string());
         runner::keep_log(&path, &log)?;
-        let expected = expected.map_or("no error".to_owned(), |e| e.to_string());
         let mut line = format!(
             "{:<7} {stack:<8} {:<21} {outcome:<15} expected: {expected}",
             if passed { "ok" } else { "FAILED" },
@@ -98,14 +92,13 @@ fn lists_address(list: &str, address: &str) -> bool {
         .any(|line| line.trim_start().strip_prefix("|-- ") == Some(address))
 }
 
-/// A test and its expected result. `None` stands for any result except an error.
-type Expectation = (Test, Option<Outcome>);
+/// A test and its expected result.
+type Expectation = (Test, Outcome);
 
 /// All tests that can run with one stack, and those that need the one in their header.
 fn all_selftests(stack: Stack) -> Result<(Vec<Expectation>, Vec<Test>)> {
     let (mut tests, mut unsupported) = (Vec::new(), Vec::new());
-    let dirs = SELFTESTS.map(|(dir, expected)| (dir, Some(expected)));
-    for (dir, expected) in dirs.into_iter().chain([(TESTSPECS, None)]) {
+    for (dir, expected) in SELFTESTS {
         for file in spec_files(Path::new(dir))? {
             let load = |stack| Test::load_file(&file, stack, Path::new(ROOT));
             if builder::supported_stacks(&file)?.contains(&stack) {
@@ -141,7 +134,7 @@ mod tests {
         for stack in Stack::ALL {
             let (tests, _) = all_selftests(stack).unwrap();
             for (_, expected) in SELFTESTS {
-                assert!(tests.iter().any(|(_, e)| *e == Some(expected)));
+                assert!(tests.iter().any(|(_, e)| *e == expected));
             }
         }
     }

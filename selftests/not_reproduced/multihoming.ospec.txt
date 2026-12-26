@@ -3,8 +3,9 @@ test    multihoming
 title   Smoke test of an association with two paths
 testobj usrsctp
 
-# Both sides have two addresses. usrsctp accepts messages on both paths, and it
-# uses the second path when the first one fails.
+# Self test of sctpoutlier, not a bug. Both sides have two IPv4 addresses. usrsctp accepts
+# messages on both paths, and it uses the second path when the first one fails. There
+# is no condition, so the result is always NOT REPRODUCED.
 
 setup   testobj   role=server
 setup   testobj   sctp.addrs=2

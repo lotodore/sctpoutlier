@@ -3,8 +3,9 @@ test    handshake
 title   Smoke test of the association setup and shutdown
 testobj dcsctp
 
-# dcsctp accepts an association, receives one message and shuts the association
-# down properly.
+# Self test of sctpoutlier, not a bug. The testobject accepts an association, receives
+# one message and shuts the association down properly. There is no condition, so the
+# result is always NOT REPRODUCED.
 
 setup   testobj   role=server
 

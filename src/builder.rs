@@ -143,7 +143,11 @@ pub fn supported_stacks(spec_file: &Path) -> Result<Vec<Stack>> {
 
 /// The names of all tests in `testspecs`.
 pub fn all_tests() -> Result<Vec<String>> {
-    let files = spec_files(Path::new(TESTSPECS))?;
+    tests_in(Path::new(TESTSPECS))
+}
+
+fn tests_in(dir: &Path) -> Result<Vec<String>> {
+    let files = spec_files(dir)?;
     let names = files.iter().filter_map(|f| f.file_name()?.to_str());
     let names = names.filter_map(|name| name.strip_suffix(SPEC_SUFFIX));
     Ok(names.map(str::to_owned).collect())
@@ -160,6 +164,41 @@ pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+/// Checks that `testcode` contains every test exactly once, for the stack in its header,
+/// and that it is what the generator creates. This also finds the code of a test that was
+/// renamed or removed.
+pub fn check_all(dir: &Path) -> Result<()> {
+    let root = dir.join(GENERATED);
+    let mut expected = Vec::new();
+    for file in spec_files(&dir.join(TESTSPECS))? {
+        let test = Test::load_file(&file, None, &root)?;
+        let changed = changed_files(&test.code(), &test.expected_files())?;
+        ensure!(
+            changed.is_empty(),
+            "{} is not what `cargo outlier generate {}` creates",
+            changed[0].display(),
+            test.arguments()
+        );
+        println!("ok       {}  id \"{}\"", file.display(), test.loaded.id());
+        expected.push(test.code());
+    }
+    for stack in Stack::ALL {
+        let codes = root.join("testcode").join(stack.to_string());
+        if !codes.is_dir() {
+            continue;
+        }
+        for code in fs::read_dir(&codes)? {
+            let code = code?.path();
+            ensure!(
+                expected.contains(&code),
+                "{} does not belong to any test",
+                code.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Writes the code of a test.
@@ -451,56 +490,53 @@ fn run(label: &str, command: &mut Command, dry_run: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Every test for every stack it can run with.
-    fn all_variants() -> Vec<Test> {
-        let names = all_tests().unwrap();
-        let variants = names.iter();
-        variants
-            .flat_map(|name| Test::load_variants(name).unwrap())
-            .collect()
+    /// A test that runs with every stack.
+    const SPEC: &str = "selftests/reproduced/deferred_reset.ospec.txt";
+
+    fn temp_dir(name: &str) -> PathBuf {
+        env::temp_dir().join(format!("sctpoutlier-{name}-{}", std::process::id()))
     }
 
     #[test]
     fn rejects_a_stack_without_multihoming() {
-        let error = Test::load("multihoming", Some(Stack::Dcsctp))
+        let file = Path::new("selftests/not_reproduced/multihoming.ospec.txt");
+        let error = Test::load_file(file, Some(Stack::Dcsctp), Path::new(GENERATED))
             .err()
             .unwrap();
         assert!(error.to_string().contains("dcsctp does not support"));
     }
 
     #[test]
-    fn code_on_disk_is_up_to_date() {
-        for name in all_tests().unwrap() {
-            let test = Test::load(&name, None).unwrap();
-            let changed = changed_files(&test.code(), &test.expected_files()).unwrap();
-            assert!(
-                changed.is_empty(),
-                "run `cargo outlier generate --all`: {changed:?}"
-            );
-        }
-    }
+    fn finds_code_that_does_not_belong_to_a_specification() {
+        let dir = temp_dir("check");
+        let specs = dir.join(TESTSPECS);
+        fs::create_dir_all(&specs).unwrap();
+        let file = specs.join("deferred_reset.ospec.txt");
+        fs::copy(SPEC, &file).unwrap();
+        let test = Test::load_file(&file, None, &dir.join(GENERATED)).unwrap();
+        assert!(check_all(&dir).is_err());
+        generate(&test).unwrap();
+        check_all(&dir).unwrap();
 
-    /// The code in git belongs to the bugs, so every test is there once, for the stack in
-    /// its header. This also finds the code of a test that was renamed or removed.
-    #[test]
-    fn testcode_contains_every_test_once() {
-        let names = all_tests().unwrap();
-        let tests = names.iter().map(|name| Test::load(name, None).unwrap());
-        let mut expected: Vec<_> = tests.map(|test| test.code()).collect();
-        expected.sort();
-        let mut found = Vec::new();
-        for stack in fs::read_dir(Path::new(GENERATED).join("testcode")).unwrap() {
-            let tests = fs::read_dir(stack.unwrap().path()).unwrap();
-            found.extend(tests.map(|test| test.unwrap().path()));
-        }
-        found.sort();
-        assert_eq!(found, expected);
+        let other = test.code().with_file_name("removed");
+        fs::create_dir(&other).unwrap();
+        let error = check_all(&dir).unwrap_err().to_string();
+        assert!(error.contains("does not belong"), "{error}");
+        fs::remove_dir(&other).unwrap();
+
+        fs::write(test.code().join("diagtool.rs"), "").unwrap();
+        let error = check_all(&dir).unwrap_err().to_string();
+        assert!(error.contains("diagtool.rs is not what"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn build_creates_the_code_of_a_cross_check() {
-        let root = env::temp_dir().join(format!("sctpoutlier-build-{}", std::process::id()));
-        let file = spec_file("usrsctp_issue760");
+        let root = temp_dir("build");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("deferred_reset.ospec.txt");
+        let text = fs::read_to_string(SPEC).unwrap();
+        fs::write(&file, text.replace("testobj dcsctp\n", "testobj usrsctp\n")).unwrap();
         let test = Test::load_file(&file, Some(Stack::Dcsctp), &root).unwrap();
         assert!(test.code().starts_with(root.join("crosscheck")));
         let options = Options {
@@ -519,9 +555,18 @@ mod tests {
 
     #[test]
     fn only_plain_text_is_published() {
-        for test in all_variants() {
-            for file in test.expected_files() {
-                check_plain_text(&file.content).unwrap();
+        for dir in [
+            "testdata",
+            "selftests/reproduced",
+            "selftests/not_reproduced",
+        ] {
+            for file in spec_files(Path::new(dir)).unwrap() {
+                for stack in supported_stacks(&file).unwrap() {
+                    let test = Test::load_file(&file, Some(stack), Path::new(GENERATED)).unwrap();
+                    for file in test.expected_files() {
+                        check_plain_text(&file.content).unwrap();
+                    }
+                }
             }
         }
         for hidden in ["\u{202e}", "\u{200b}", "\0", "\u{1b}[2K", "\r"] {
