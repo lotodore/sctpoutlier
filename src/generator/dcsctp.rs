@@ -33,6 +33,8 @@ struct Parts {
     /// Name, type, value and meaning.
     constants: Vec<(String, &'static str, String, &'static str)>,
     flood: bool,
+    /// Whether a message is longer than its name.
+    filled_up: bool,
 }
 
 /// The files of the testobject.
@@ -49,11 +51,15 @@ pub fn files(spec: &Spec, id: &str) -> Vec<(&'static str, String)> {
 fn testobject(spec: &Spec, id: &str) -> String {
     let mut parts = Parts {
         changed_options: spec.statements().any(|s| {
-            use Action::{SetHeartbeat, SetReceiveBuffer, SetRto, SetSendBuffer};
+            use Action::*;
             let action = &s.action;
             matches!(
                 action,
-                SetRto(_) | SetHeartbeat(_) | SetSendBuffer(_) | SetReceiveBuffer(_)
+                SetRto(_)
+                    | SetHeartbeat(_)
+                    | SetSendBuffer(_)
+                    | SetReceiveBuffer(_)
+                    | EnableInterleaving
             )
         }),
         ..Parts::default()
@@ -75,8 +81,13 @@ fn testobject(spec: &Spec, id: &str) -> String {
     if parts.duration {
         text.push_str("use std::time::Duration;\n");
     }
+    let imports = if parts.filled_up {
+        "{Testobject, filled_up}"
+    } else {
+        "Testobject"
+    };
     text.push_str(&format!(
-        "use testobject_base::Testobject;\n\n\
+        "use testobject_base::{imports};\n\n\
          /// Name of the test and start of the SHA-256 of its specification.\n\
          const TEST_ID: &str = \"{id}\";\n"
     ));
@@ -137,6 +148,7 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
         Action::EnableStreamReset => {
             "// Nothing to do, dcsctp accepts stream resets by default.".to_owned()
         }
+        Action::EnableInterleaving => "options.enable_message_interleaving = true;".to_owned(),
         Action::DisableNagle => "// Nothing to do, dcsctp has no such option.".to_owned(),
         Action::SetAddresses(_) => {
             "// Nothing to do here, see `TESTOBJECT_ADDR` in testobject_base.rs.".to_owned()
@@ -175,31 +187,43 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
             sid,
             count,
             each_acknowledged,
+            size,
             limit,
         } => {
+            let mut code = Vec::new();
+            let mut text = format!("\"{name}\"");
+            if let Some(size) = size {
+                parts.filled_up = true;
+                let constant = format!("{}_LENGTH", name.to_uppercase());
+                code.push(format!("let {name}_text = filled_up({text}, {constant});"));
+                text = format!("&{name}_text");
+                let meaning = "Length of the message in bytes.";
+                parts
+                    .constants
+                    .push((constant, "usize", rust_size(*size), meaning));
+            }
             let send = match limit {
                 Some(Limit::Retransmissions(times)) => {
-                    format!("testobject.send_unreliable_message({sid}, \"{name}\", {times})?;")
+                    format!("testobject.send_unreliable_message({sid}, {text}, {times})?;")
                 }
                 Some(Limit::Lifetime(time)) => {
                     parts.duration = true;
                     let time = rust_time(*time);
-                    format!("testobject.send_expiring_message({sid}, \"{name}\", {time})?;")
+                    format!("testobject.send_expiring_message({sid}, {text}, {time})?;")
                 }
-                None => format!("testobject.send_message({sid}, \"{name}\")?;"),
+                None => format!("testobject.send_message({sid}, {text})?;"),
             };
             let Some(count) = count else {
-                return vec![send];
+                code.push(send);
+                return code;
             };
             let constant = format!("{}_MESSAGES", name.to_uppercase());
-            let mut code = vec![
-                format!("for _ in 0..{constant} {{"),
-                format!("    {send}"),
-                "}".to_owned(),
-            ];
+            code.push(format!("for _ in 0..{constant} {{"));
+            code.push(format!("    {send}"));
             if *each_acknowledged {
-                code.insert(2, "    testobject.wait_until_acknowledged()?;".to_owned());
+                code.push("    testobject.wait_until_acknowledged()?;".to_owned());
             }
+            code.push("}".to_owned());
             let meaning = "How many messages to send.";
             parts
                 .constants

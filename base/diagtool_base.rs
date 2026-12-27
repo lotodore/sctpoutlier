@@ -64,8 +64,10 @@ pub const HEARTBEAT_ACK: u8 = 5;
 pub const ABORT: u8 = 6;
 pub const COOKIE_ECHO: u8 = 10;
 pub const COOKIE_ACK: u8 = 11;
+pub const I_DATA: u8 = 64; // RFC 8260
 pub const RE_CONFIG: u8 = 130; // RFC 6525
 pub const FORWARD_TSN: u8 = 192; // RFC 3758
+pub const I_FORWARD_TSN: u8 = 194; // RFC 8260
 
 // Parameter types inside of chunks.
 const IPV4_ADDRESS: u16 = 5;
@@ -79,8 +81,12 @@ const SUPPORTED_EXTENSIONS: u16 = 0x8008;
 const WHOLE_MESSAGE: u8 = 3;
 /// Flag of a DATA chunk whose message does not wait for others. Its SSN has no meaning.
 const UNORDERED: u8 = 4;
+/// Flag of the fragment at the beginning of a message. A whole message has both flags.
+const FIRST_FRAGMENT: u8 = 2;
+/// Flag of the fragment at the end of a message.
+const LAST_FRAGMENT: u8 = 1;
 
-//# if filled_up
+//# if filler
 /// Fills up the text of a message to the size the test needs. No name contains it.
 const FILLER: char = '.';
 
@@ -175,6 +181,31 @@ impl Chunk {
         self.kind == RE_CONFIG && self.value.starts_with(&RESET_RESPONSE.to_be_bytes())
     }
 
+//# if idata
+    /// Whether this is an I-DATA chunk with the given text.
+    fn is_message(&self, text: &str) -> bool {
+        self.kind == I_DATA && self.message_text() == text
+    }
+
+    /// Returns the text of an I-DATA chunk.
+    pub fn message_text(&self) -> String {
+        self.text_from(16)
+    }
+
+    /// Returns the stream of an I-DATA chunk and the number of its message there (MID).
+    fn sid_and_mid(&self) -> [u32; 2] {
+        [self.u32_at(4) >> 16, self.u32_at(8)]
+    }
+
+    /// Returns the number of a fragment inside of its message (FSN). The first one has
+    /// another field in this place, its number is always 0.
+    fn fsn(&self) -> u32 {
+        match self.flags & FIRST_FRAGMENT {
+            0 => self.u32_at(12),
+            _ => 0,
+        }
+    }
+//# else
     /// Whether this is a DATA chunk with the given text.
     fn is_message(&self, text: &str) -> bool {
         self.kind == DATA && self.text_from(12) == text
@@ -183,6 +214,47 @@ impl Chunk {
     /// Returns the text of a DATA chunk.
     pub fn message_text(&self) -> String {
         self.text_from(12)
+    }
+//# end
+
+    /// Whether this chunk contains the beginning of a message, or all of it.
+    fn is_first_fragment(&self) -> bool {
+//# if idata
+        self.kind == I_DATA && self.flags & FIRST_FRAGMENT != 0
+//# else
+        self.kind == DATA && self.flags & FIRST_FRAGMENT != 0
+//# end
+    }
+
+    /// Whether this fragment is the end of its message.
+    fn is_last_fragment(&self) -> bool {
+        self.flags & LAST_FRAGMENT != 0
+    }
+
+//# if idata
+    /// Whether this is the next fragment of the same message. Fragments of other messages
+    /// can be between them.
+    fn continues(&self, previous: &Chunk) -> bool {
+        let is_same_message = self.sid_and_mid() == previous.sid_and_mid();
+        self.kind == I_DATA && is_same_message && self.fsn() == previous.fsn().wrapping_add(1)
+    }
+//# else
+    /// Whether this is the next fragment of the same message. Nothing else can be between
+    /// them, so it has the next TSN.
+    fn continues(&self, previous: &Chunk) -> bool {
+        self.kind == DATA && self.tsn() == previous.tsn().wrapping_add(1)
+    }
+//# end
+
+    /// Describes the text of a message or of a fragment, for the log.
+    fn describe_text(&self) -> String {
+        let text = self.message_text();
+        match self.flags & WHOLE_MESSAGE {
+            WHOLE_MESSAGE => text_and_length(&text),
+            FIRST_FRAGMENT => format!("first fragment {}", text_and_length(&text)),
+            LAST_FRAGMENT => format!("last fragment length={}", text.len()),
+            _ => format!("fragment length={}", text.len()),
+        }
     }
 
     /// Returns everything after the given offset as text.
@@ -206,8 +278,24 @@ impl Chunk {
 //# end
             }
 //# end
+//# if idata
+            I_DATA => {
+                let ([sid, mid], fsn) = (self.sid_and_mid(), self.fsn());
+//# if fragments
+                let (tsn, text) = (self.tsn(), self.describe_text());
+                format!("I-DATA tsn={tsn} sid={sid} mid={mid} fsn={fsn} {text}")
+//# else
+                let (tsn, text) = (self.tsn(), self.message_text());
+                format!("I-DATA tsn={tsn} sid={sid} mid={mid} fsn={fsn} \"{text}\"")
+//# end
+            }
+//# else
             DATA => {
                 let [sid, ssn] = self.sid_and_ssn();
+//# if fragments
+                let (tsn, text) = (self.tsn(), self.describe_text());
+                format!("DATA tsn={tsn} sid={sid} ssn={ssn} {text}")
+//# else
 //# if filled_up
                 let (tsn, text) = (self.tsn(), text_and_length(&self.message_text()));
                 format!("DATA tsn={tsn} sid={sid} ssn={ssn} {text}")
@@ -215,7 +303,9 @@ impl Chunk {
                 let (tsn, text) = (self.tsn(), self.text_from(12));
                 format!("DATA tsn={tsn} sid={sid} ssn={ssn} \"{text}\"")
 //# end
+//# end
             }
+//# end
             INIT => "INIT".into(),
 //# if window_in_log
             // The free space in the receive buffer is the second field of both.
@@ -253,6 +343,15 @@ impl Chunk {
             }
 //# end
 //# if forward_tsn
+//# if idata
+            I_FORWARD_TSN => {
+                let mut text = format!("I-FORWARD-TSN new_cum_tsn={}", self.tsn());
+                for [sid, mid] in self.skipped_streams() {
+                    text.push_str(&format!(" skipped sid={sid} mid={mid}"));
+                }
+                text
+            }
+//# else
             FORWARD_TSN => {
                 let mut text = format!("FORWARD-TSN new_cum_tsn={}", self.tsn());
                 for [sid, ssn] in self.skipped_streams() {
@@ -261,10 +360,26 @@ impl Chunk {
                 text
             }
 //# end
+//# end
             other => format!("chunk type {other}"),
         }
     }
 
+//# if idata
+    /// Whether this is an I-FORWARD-TSN that skips the DATA with this TSN.
+    fn skips(&self, tsn: u32) -> bool {
+        let is_included = self.tsn().wrapping_sub(tsn) < u32::MAX / 2;
+        self.kind == I_FORWARD_TSN && is_included
+    }
+
+    /// Returns the entries of an I-FORWARD-TSN: every stream with abandoned messages and
+    /// the last MID to skip there.
+    fn skipped_streams(&self) -> Vec<[u32; 2]> {
+        let offsets = (4..self.value.len()).step_by(8);
+        let entries = offsets.map(|offset| [self.u32_at(offset) >> 16, self.u32_at(offset + 4)]);
+        entries.collect()
+    }
+//# else
     /// Whether this is a FORWARD-TSN that skips the DATA with this TSN.
     fn skips(&self, tsn: u32) -> bool {
         let is_included = self.tsn().wrapping_sub(tsn) < u32::MAX / 2;
@@ -278,6 +393,7 @@ impl Chunk {
         let entries = entries.map(|e| [[e[0], e[1]], [e[2], e[3]]].map(u16::from_be_bytes));
         entries.collect()
     }
+//# end
 
     /// Whether this is a SACK that reports the DATA with this TSN as received, either
     /// with its cumulative TSN or after a gap.
@@ -751,6 +867,20 @@ impl Diagtool {
 //# end
     }
 
+    /// Acknowledges everything up to this TSN, but not what has arrived after it, like a
+    /// SACK that was sent earlier and is late.
+    pub fn send_sack_up_to(&mut self, tsn: u32) -> Result<(), String> {
+        let no_gaps_or_duplicates = 0;
+        let fields = [tsn, RECEIVE_WINDOW, no_gaps_or_duplicates];
+        let value = fields.map(u32::to_be_bytes).concat();
+        self.acknowledged_tsn = tsn;
+//# if paths
+        self.transmit(self.sack_path, &[&Chunk::new(SACK, value)])
+//# else
+        self.transmit(&[&Chunk::new(SACK, value)])
+//# end
+    }
+
 //# if paths
     /// Sends the chunks in one packet on path 1.
 //# else
@@ -864,6 +994,60 @@ impl Diagtool {
         answers.iter().any(|c| c.kind == SACK)
     }
 
+//# if fragments
+    /// Returns the first fragment of the message with this name, if it has arrived.
+    fn first_fragment(&self, name: &str) -> Option<&Chunk> {
+        let is_wanted = |c: &&Chunk| self.name_of_message(c).is_some_and(|n| n == name);
+        let mut chunks = self.received.iter().filter(|c| c.is_first_fragment());
+        chunks.find(is_wanted)
+    }
+
+    /// Returns the last fragment of the message that begins with this one, if everything
+    /// up to it has arrived.
+    fn last_fragment<'a>(&'a self, first: &'a Chunk) -> Option<&'a Chunk> {
+        let mut fragment = first;
+        while !fragment.is_last_fragment() {
+            fragment = self.fragment_after(fragment)?;
+        }
+        Some(fragment)
+    }
+
+    /// Returns the next fragment of the same message, if it has arrived.
+    fn fragment_after(&self, fragment: &Chunk) -> Option<&Chunk> {
+        self.received.iter().find(|c| c.continues(fragment))
+    }
+
+    /// Returns the name at the beginning of a message, or `None` if too little of the
+    /// message has arrived. The first fragment can be so short that it cuts the name.
+    fn name_of_message(&self, first: &Chunk) -> Option<String> {
+        let mut fragment = first;
+        let mut text = first.message_text();
+        while !text.contains(FILLER) && !fragment.is_last_fragment() {
+            fragment = self.fragment_after(fragment)?;
+            text.push_str(&fragment.message_text());
+        }
+        Some(text.trim_end_matches(FILLER).to_owned())
+    }
+
+    /// Returns the TSN of the first fragment of a message. `last_tsn` is the TSN of the last
+    /// one, as returned by `wait_message`.
+    fn first_tsn(&self, last_tsn: u32) -> Result<u32, String> {
+        let is_end = |c: &Chunk| c.tsn() == last_tsn;
+        let mut chunks = self.received.iter().filter(|c| c.is_first_fragment());
+        let first = chunks.find(|c| self.last_fragment(c).is_some_and(is_end));
+        Ok(first.ok_or("no message ends with this TSN")?.tsn())
+    }
+
+    /// Waits until all fragments of the message with this name have arrived, and returns the
+    /// TSN of the last one. Considers everything received since the program was started.
+    pub fn wait_message(&mut self, name: &str) -> Result<u32, String> {
+        let find = |d: &Diagtool| Some(d.last_fragment(d.first_fragment(name)?)?.tsn());
+        self.observe_until(&format!("complete message \"{name}\""), |d| {
+            find(d).is_some()
+        })?;
+        find(self).ok_or(format!("no message \"{name}\""))
+    }
+//# else
     /// Waits for DATA with the given text and returns its TSN. Considers everything
     /// received since the program was started.
     pub fn wait_message(&mut self, text: &str) -> Result<u32, String> {
@@ -871,6 +1055,7 @@ impl Diagtool {
         let message = message.ok_or(format!("timeout, no DATA \"{text}\""))?;
         Ok(message.tsn())
     }
+//# end
 
     /// Waits for DATA with the given text on the given path and returns its TSN.
     /// Considers everything received since the program was started.
@@ -880,10 +1065,17 @@ impl Diagtool {
         Ok(message.tsn())
     }
 
+//# if fragments
+    /// Whether the first fragment of the message with this name has arrived so far.
+    pub fn was_sent(&self, name: &str) -> bool {
+        self.first_fragment(name).is_some()
+    }
+//# else
     /// Whether DATA with the given text has arrived so far.
     pub fn was_sent(&self, text: &str) -> bool {
         self.received.iter().any(|c| c.is_message(text))
     }
+//# end
 
     /// Waits for a FORWARD-TSN for the DATA with this TSN. It tells the receiver not to
     /// wait for this DATA any longer, because it has been abandoned.
@@ -918,11 +1110,22 @@ impl Diagtool {
     }
 //# end
 
+//# if fragments
+    /// Waits until the first fragment of a message has been retransmitted `times` times.
+    /// `last_tsn` is the TSN of its last fragment, as returned by `wait_message`.
+    pub fn wait_retransmissions(&mut self, last_tsn: u32, times: u32) -> Result<(), String> {
+        let tsn = self.first_tsn(last_tsn)?;
+//# else
     /// Waits until the DATA with this TSN has been retransmitted `times` times.
     pub fn wait_retransmissions(&mut self, tsn: u32, times: u32) -> Result<(), String> {
+//# end
         let mut copies = 0; // including the original
         let retransmission = self.find_chunk(0, TIMEOUT, |c| {
+//# if idata
+            if c.kind == I_DATA && c.tsn() == tsn {
+//# else
             if c.kind == DATA && c.tsn() == tsn {
+//# end
                 copies += 1;
             }
             copies > times
@@ -931,12 +1134,27 @@ impl Diagtool {
         Ok(())
     }
 
+//# if fragments
+    /// Whether the first fragment of a message has been retransmitted at least `times` times
+    /// so far. `last_tsn` is the TSN of its last fragment, as returned by `wait_message`.
+    pub fn was_retransmitted(&self, last_tsn: u32, times: usize) -> bool {
+        let first_tsn = self.first_tsn(last_tsn);
+        let chunks = self.received.iter().filter(|c| c.is_first_fragment());
+        let copies = chunks.filter(|c| Ok(c.tsn()) == first_tsn).count();
+        copies > times // because the original counts as well
+    }
+//# else
     /// Whether the DATA with this TSN has been retransmitted at least `times` times so far.
     pub fn was_retransmitted(&self, tsn: u32, times: usize) -> bool {
         let chunks = self.received.iter();
+//# if idata
+        let copies = chunks.filter(|c| c.kind == I_DATA && c.tsn() == tsn).count();
+//# else
         let copies = chunks.filter(|c| c.kind == DATA && c.tsn() == tsn).count();
+//# end
         copies > times // because the original counts as well
     }
+//# end
 
     /// Waits until the application has received the message with this text.
     pub fn wait_delivery(&mut self, text: &str) -> Result<(), String> {
@@ -1205,14 +1423,22 @@ impl Diagtool {
             }
 //# end
 //# if receives_data
+//# if idata
+            if chunk.kind == I_DATA {
+//# else
             if chunk.kind == DATA {
+//# end
 //# if sack_path
                 self.sack_path = path;
 //# end
                 self.take_tsn(chunk);
             }
 //# if forward_tsn
+//# if idata
+            if chunk.kind == I_FORWARD_TSN {
+//# else
             if chunk.kind == FORWARD_TSN {
+//# end
                 self.skip_to(chunk.tsn());
             }
 //# end
@@ -1225,7 +1451,11 @@ impl Diagtool {
         let has_new_data = self.peer_cum_tsn != previous;
 //# end
 //# if sack_after_rtx
+//# if idata
+        let only_repeats_data = !has_new_data && chunks.iter().any(|c| c.kind == I_DATA);
+//# else
         let only_repeats_data = !has_new_data && chunks.iter().any(|c| c.kind == DATA);
+//# end
 //# end
 //# if set_sack
         match self.sack {
@@ -1261,9 +1491,15 @@ impl Diagtool {
         let distance = data.tsn().wrapping_sub(self.peer_cum_tsn);
         let is_new = distance > 0 && distance < u32::MAX / 2;
 //# if drop
+//# if idata
+        let same_tsn = |c: &Chunk| c.kind == I_DATA && c.tsn() == data.tsn();
+        let is_dropped = self.to_drop.contains(&data.message_text().as_str())
+            && !self.received.iter().any(same_tsn);
+//# else
         let same_tsn = |c: &Chunk| c.kind == DATA && c.tsn() == data.tsn();
         let is_dropped = self.to_drop.contains(&data.text_from(12).as_str())
             && !self.received.iter().any(same_tsn);
+//# end
         if is_new && !is_dropped {
 //# else
         if is_new {

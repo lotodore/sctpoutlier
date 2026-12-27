@@ -28,6 +28,7 @@
 #include "net/dcsctp/public/dcsctp_socket.h"
 
 void check(bool ok, const std::string& what);
+std::string filled_up(const std::string& name, size_t length);
 
 // The running timers of dcsctp: when they expire, in the time of now_ms(), and
 // their numbers. The one that expires first is at the beginning.

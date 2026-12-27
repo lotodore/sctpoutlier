@@ -45,6 +45,14 @@ void check(bool ok, const std::string& what) {
   }
 }
 
+// Creates the text of a message with the given length in bytes. It starts with the
+// name, so that the diagtool can recognize the message, and dots fill it up.
+std::string filled_up(const std::string& name, size_t length) {
+  std::string text = name;
+  text.resize(length, '.');
+  return text;
+}
+
 // The current time in milliseconds, from any starting point.
 static int64_t now_ms() {
   const auto time = std::chrono::steady_clock::now().time_since_epoch();

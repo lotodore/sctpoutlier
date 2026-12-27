@@ -423,6 +423,16 @@ fn wait_for_end(mut control: TcpStream, events: &Sender<Event>) {
     let _ = events.send(Event::DiagtoolGone);
 }
 
+/// Creates the text of a message with the given length in bytes. It starts with the
+/// name, so that the diagtool can recognize the message, and dots fill it up.
+pub fn filled_up(name: &str, length: usize) -> String {
+    let mut text = name.to_owned();
+    while text.len() < length {
+        text.push('.');
+    }
+    text
+}
+
 /// Turns an error of the standard library into text.
 fn text(error: std::io::Error) -> String {
     error.to_string()

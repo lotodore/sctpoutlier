@@ -41,6 +41,7 @@
 //# end
 #define MAX_NOTIFICATION_SIZE 1024
 #define MAX_LINE_SIZE 100         /* one line from the diagtool */
+#define MAX_TEXT_LENGTH 65536     /* longest message a test can send */
 
 FILE *to_diagtool;
 //# if sync
@@ -334,6 +335,23 @@ void report_messages(struct socket *assoc)
 		fprintf(to_diagtool, "received \"%.*s\" sid=%u ssn=%u\n", (int)length, text, info.rcv_sid, info.rcv_ssn);
 //# end
 	fprintf(to_diagtool, "association ended\n");
+}
+
+/*
+ * Creates the text of a message with the given length in bytes. It starts with the
+ * name, so that the diagtool can recognize the message, and dots fill it up. The text
+ * is valid until the next call.
+ */
+const char *filled_up(const char *name, size_t length)
+{
+	static char text[MAX_TEXT_LENGTH + 1]; /* and the 0 at the end */
+	size_t name_length = strlen(name);
+
+	check(name_length <= length && length <= MAX_TEXT_LENGTH, "length of a message");
+	memcpy(text, name, name_length);
+	memset(text + name_length, '.', length - name_length);
+	text[length] = '\0';
+	return text;
 }
 
 /*

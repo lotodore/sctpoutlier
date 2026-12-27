@@ -348,6 +348,7 @@ fn used_variables(spec: &Spec) -> BTreeSet<String> {
                 ..
             }
             | Action::WaitSkipped(name)
+            | Action::SendSack(name)
             | Action::CheckNotRetransmitted(name)
             | Action::CheckRetransmitted { name, .. }
             | Action::CheckSkippedSsn(name)
@@ -430,8 +431,13 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             let chunk_types = extensions.iter().map(|extension| match extension {
                 Extension::Reconfig => "RE_CONFIG",
                 Extension::ForwardTsn => "FORWARD_TSN",
+                Extension::IData => "I_DATA",
             });
-            let chunk_types: Vec<_> = chunk_types.collect();
+            let mut chunk_types: Vec<_> = chunk_types.collect();
+            // RFC 8260 has a chunk of its own for each of the two.
+            if ["I_DATA", "FORWARD_TSN"].map(|kind| chunk_types.contains(&kind)) == [true; 2] {
+                chunk_types.push("I_FORWARD_TSN");
+            }
             parts.imports.extend(&chunk_types);
             let chunk_types = chunk_types.join(", ");
             let call = match extensions {
@@ -495,6 +501,7 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             };
             format!("diagtool.set_sack(Sack::{mode})?;")
         }
+        Action::SendSack(name) => format!("diagtool.send_sack_up_to({name}_tsn)?;"),
         Action::Drop(names) => {
             let texts = names.join("\", \"");
             format!("diagtool.drop_first_transmission(&[\"{texts}\"]);")
@@ -896,6 +903,8 @@ mod tests {
     const ABANDONED: &str = include_str!("../testdata/abandoned.ospec.txt");
     /// The statements for tests with two paths.
     const PATHS: &str = include_str!("../testdata/paths.ospec.txt");
+    /// The statements about fragments and message interleaving.
+    const INTERLEAVING: &str = include_str!("../testdata/interleaving.ospec.txt");
 
     fn content(text: &str, stack: Stack, name: &str) -> String {
         let spec = Spec::parse(text).unwrap();
@@ -925,9 +934,38 @@ mod tests {
     fn all_variants() -> Vec<(Spec, Stack)> {
         let small = "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\nsetup testobj role=server\n\
                      setup diagtool sctp.init streams=1\nconnect diagtool\n";
-        let mut texts = [EVERYTHING, ABANDONED, PATHS, small]
+        let mut texts = [EVERYTHING, ABANDONED, PATHS, INTERLEAVING, small]
             .map(str::to_owned)
             .to_vec();
+        // Fragments and interleaving change the same parts of the diagtool as other statements.
+        let interleaving = small
+            .replace(
+                "role=server",
+                "role=server\nsetup testobj sctp.interleaving=on",
+            )
+            .replace("init", "init ext=forward_tsn,idata");
+        let send = "send testobj sctp.message sid=0 max_rtx=1 as a\n";
+        let fragments =
+            "send testobj sctp.message sid=0 size=3000 as b\nwait diagtool sctp.data of=b\n";
+        let retransmission = "wait diagtool sctp.data of=a rtx>=1\n\
+                              wait diagtool sctp.forward_tsn of=a\n\
+                              observe diagtool for=1ms\ncheck testobj crash # x\n";
+        let single_sack = "stop diagtool sctp.sack\nwait diagtool sctp.data of=a\n\
+                           send diagtool sctp.sack cum_tsn=a.tsn\n";
+        for rest in [
+            send.to_owned(),
+            format!("drop diagtool sctp.data of=a\n{send}{retransmission}"),
+            format!("drop diagtool sctp.data of=a\n{send}{fragments}{retransmission}"),
+            format!("delay diagtool sctp.sack until=rtx\n{send}{retransmission}"),
+            format!("{send}{single_sack}"),
+        ] {
+            texts.push(format!("{interleaving}{rest}"));
+        }
+        let filled_up =
+            "send diagtool sctp.data sid=0 size=1000 as c\nwait testobj sctp.message of=c\n";
+        texts.push(format!("{small}{fragments}{filled_up}"));
+        texts.push(format!("{small}{send}{single_sack}").replace(" max_rtx=1", ""));
+        texts.push(format!("{PATHS}{fragments}"));
         for dir in [
             "selftests/reproduced",
             "selftests/not_reproduced",
@@ -1053,7 +1091,7 @@ mod tests {
 
     #[test]
     fn every_statement_is_quoted() {
-        for text in [EVERYTHING, ABANDONED, PATHS] {
+        for text in [EVERYTHING, ABANDONED, PATHS, INTERLEAVING] {
             let spec = Spec::parse(text).unwrap();
             for (stack, testobject) in [
                 (Stack::Usrsctp, "testobject.c"),

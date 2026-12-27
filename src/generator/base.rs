@@ -41,6 +41,9 @@ fn applies(case: &str, spec: &Spec) -> bool {
         "forward_tsn" => any(
             |a| matches!(a, SetInit { extensions, .. } if extensions.contains(&Extension::ForwardTsn)),
         ),
+        "idata" => any(
+            |a| matches!(a, SetInit { extensions, .. } if extensions.contains(&Extension::IData)),
+        ),
         // DATA from the diagtool
         "sends_data" => any(|a| matches!(a, SendData { .. })),
         "filled_up" => any(|a| matches!(a, SendData { size: Some(_), .. })),
@@ -49,6 +52,8 @@ fn applies(case: &str, spec: &Spec) -> bool {
         "sends_reset" => any(|a| matches!(a, ResetStreams { .. })),
         // DATA from the testobject
         "receives_data" => any(|a| matches!(a, Send { .. } | Flood { .. } | SetSack(_) | Drop(_))),
+        "fragments" => any(|a| matches!(a, Send { size: Some(_), .. })),
+        "filler" => applies("filled_up") || applies("fragments"),
         "peer_tsn" => applies("receives_data") || any(|a| *a == ShutDown),
         "drop" => any(|a| matches!(a, Drop(_))),
         // Packets on different paths can overtake each other.

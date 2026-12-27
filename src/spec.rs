@@ -32,6 +32,9 @@ const MAX_RESET_STREAMS: usize = 4;
 /// Largest text of a message in bytes. With all headers, also those of IPv6, the packet
 /// is then not longer than the usual 1500 bytes.
 const MAX_MESSAGE_SIZE: u16 = 1400;
+/// Largest text of a message of the testobject in bytes. Every implementation accepts it
+/// without a change of its options, and splits it into fragments.
+const MAX_FRAGMENTED_SIZE: u64 = 64 * 1024;
 /// Every SCTP receiver has to accept this many bytes, see RFC 9260.
 const MIN_RECEIVE_BUFFER: u64 = 1500;
 /// The limit for the streams also applies to messages that are dropped.
@@ -218,6 +221,8 @@ pub enum Action {
     SetSendBuffer(Size),
     SetReceiveBuffer(Size),
     SetAddresses(Addresses),
+    /// Fragments of several messages may alternate (RFC 8260).
+    EnableInterleaving,
     // setup diagtool
     SetInit {
         streams: u16,
@@ -247,6 +252,8 @@ pub enum Action {
         last: String,
     },
     SetSack(Sack),
+    /// Acknowledge everything up to this message of the testobject, but nothing after it.
+    SendSack(String),
     /// Wait until the FORWARD-TSN that skips the named message has arrived.
     WaitSkipped(String),
     /// Treat the first transmission of these messages of the testobject as lost.
@@ -277,6 +284,8 @@ pub enum Action {
         sid: u16,
         count: Option<u32>,
         each_acknowledged: bool,
+        /// Length of the text. `None` if the text is just the name.
+        size: Option<Size>,
         /// `None` if the messages are never abandoned.
         limit: Option<Limit>,
     },
@@ -341,6 +350,8 @@ pub enum Observation {
 pub enum Extension {
     Reconfig,
     ForwardTsn,
+    /// Message interleaving. The testobject sends I-DATA instead of DATA.
+    IData,
 }
 
 /// When a message is abandoned (partial reliability).
@@ -400,6 +411,7 @@ impl Action {
                 | Self::SetSendBuffer(_)
                 | Self::SetReceiveBuffer(_)
                 | Self::SetAddresses(_)
+                | Self::EnableInterleaving
                 | Self::SetInit { .. }
         )
     }
@@ -800,6 +812,8 @@ struct State {
     stopped_path: Option<usize>,
     /// Whether SACKs have been stopped or delayed.
     sack_changed: bool,
+    /// Whether SACKs are stopped at the moment.
+    sack_stopped: bool,
     /// How many retransmissions of a message of the testobject the diagtool has waited
     /// for.
     retransmitted: HashMap<String, u32>,
@@ -808,6 +822,8 @@ struct State {
     /// Names of the messages with `max_rtx` or `max_lifetime`, and how many of them
     /// are sent.
     unreliable: Vec<(String, u32)>,
+    /// Messages of the testobject with `size`. They can consist of several fragments.
+    sized: HashSet<String>,
     /// Messages whose FORWARD-TSN the diagtool has waited for.
     awaited_skips: HashSet<String>,
     /// Name of the message whose SSN in the FORWARD-TSN is checked.
@@ -1008,6 +1024,11 @@ impl State {
         self.addresses.list().len()
     }
 
+    /// Whether the testobject sends I-DATA instead of DATA.
+    fn interleaves(&self) -> bool {
+        self.extensions.contains(&Extension::IData)
+    }
+
     fn need_association(&self) -> Result<()> {
         ensure!(self.connected, "`connect diagtool` must come first");
         Ok(())
@@ -1045,10 +1066,11 @@ impl State {
                 self.testobject_addresses = Addresses::parse(key, value)?;
                 Action::SetAddresses(self.testobject_addresses)
             }
-            "sctp.enable_stream_reset" | "sctp.nodelay" => {
+            "sctp.enable_stream_reset" | "sctp.nodelay" | "sctp.interleaving" => {
                 ensure!(*value == "on", "`{key}` can only be `on`");
                 match *key {
                     "sctp.nodelay" => Action::DisableNagle,
+                    "sctp.interleaving" => Action::EnableInterleaving,
                     _ => Action::EnableStreamReset,
                 }
             }
@@ -1076,6 +1098,7 @@ impl State {
             let extension = match name {
                 "reconfig" => Extension::Reconfig,
                 "forward_tsn" => Extension::ForwardTsn,
+                "idata" => Extension::IData,
                 other => bail!("unknown extension `{other}`"),
             };
             ensure!(
@@ -1143,6 +1166,11 @@ impl State {
                     self.addresses == self.testobject_addresses,
                     "`setup testobj sctp.addrs` and `addrs` at `setup diagtool sctp.init` need the same value"
                 );
+                // The testobject only uses interleaving if both sides support it.
+                ensure!(
+                    self.options.contains("sctp.interleaving") == self.interleaves(),
+                    "`setup testobj sctp.interleaving=on` and `idata` in `ext` at `setup diagtool sctp.init` need each other"
+                );
                 self.connected = true;
                 Action::Connect
             }
@@ -1151,6 +1179,10 @@ impl State {
                 Action::Observe(self.diagtool_observation(&mut args)?)
             }
             ("send" | "hold", "sctp.data") => {
+                ensure!(
+                    !self.interleaves(),
+                    "with `sctp.interleaving=on`, only the testobject can send messages, because the diagtool does not know how to send I-DATA"
+                );
                 let name = self.new_name(&mut args)?;
                 let sid = self.stream(args.required("sid")?)?;
                 let ssn = match (args.optional("ssn")?, args.optional("unordered")?) {
@@ -1230,6 +1262,7 @@ impl State {
                     "`{verb} diagtool sctp.sack` cannot be combined with `drop`"
                 );
                 self.sack_changed = true;
+                self.sack_stopped = verb == "stop";
                 Action::SetSack(if verb == "stop" {
                     Sack::Never
                 } else {
@@ -1245,7 +1278,15 @@ impl State {
                     self.sack_changed,
                     "`resume diagtool sctp.sack` needs `stop` or `delay` above it"
                 );
+                self.sack_stopped = false;
                 Action::SetSack(Sack::Immediately)
+            }
+            ("send", "sctp.sack") => {
+                ensure!(
+                    self.sack_stopped,
+                    "`send diagtool sctp.sack` needs `stop diagtool sctp.sack` above it, otherwise everything is acknowledged anyway"
+                );
+                Action::SendSack(self.message_reference(args.required("cum_tsn")?)?)
             }
             ("drop", "sctp.data") => Action::Drop(self.dropped_messages(args.required("of")?)?),
             ("stop", "path") => {
@@ -1340,6 +1381,11 @@ impl State {
                         retransmissions.is_none(),
                         "`rtx` and `path` cannot be combined"
                     );
+                    // Its fragments could arrive on different paths.
+                    ensure!(
+                        !self.sized.contains(&name),
+                        "`path` cannot be combined with a message that has a `size`"
+                    );
                     self.need_path(path)?;
                 }
                 self.names
@@ -1382,6 +1428,10 @@ impl State {
                 let name = self.new_name(&mut args)?;
                 let sid = self.stream(args.required("sid")?)?;
                 let limit = self.limit(&mut args)?;
+                let size = match args.optional("size")? {
+                    Some(value) => Some(self.fragmented_size(value, &name)?),
+                    None => None,
+                };
                 let count = match args.optional("count")? {
                     Some(count) => Some(number("count", count)?),
                     None => None,
@@ -1402,12 +1452,16 @@ impl State {
                 if limit.is_some() {
                     self.unreliable.push((name.clone(), count.unwrap_or(1)));
                 }
+                if size.is_some() {
+                    self.sized.insert(name.clone());
+                }
                 self.define(&name, Named::Message { received: false });
                 Action::Send {
                     name,
                     sid,
                     count,
                     each_acknowledged,
+                    size,
                     limit,
                 }
             }
@@ -1489,6 +1543,22 @@ impl State {
             "`{key}` needs `ext=forward_tsn` at `setup diagtool sctp.init`"
         );
         Ok(Some(limit))
+    }
+
+    /// The value of `size` for a message of the testobject.
+    fn fragmented_size(&self, value: &str, name: &str) -> Result<Size> {
+        let size = size("size", value)?;
+        check_minimum_size(size.bytes(), name)?;
+        ensure!(
+            size.bytes() <= MAX_FRAGMENTED_SIZE,
+            "`size` can be at most 64K for a message of the testobject"
+        );
+        // Only the first fragment contains the name.
+        ensure!(
+            !self.dropped.iter().any(|dropped| dropped == name),
+            "`drop` cannot be combined with a message that has a `size`"
+        );
+        Ok(size)
     }
 
     /// The value of `max_lifetime`. usrsctp and cppdcsctp count whole milliseconds, so
@@ -1577,6 +1647,10 @@ impl State {
                 "`ssn` can only be compared with `{name}.ssn`"
             );
             args.finish()?;
+            ensure!(
+                !self.interleaves(),
+                "with `sctp.interleaving=on`, messages have no SSN"
+            );
             ensure!(
                 self.awaited_skips.contains(&name),
                 "`wait diagtool sctp.forward_tsn of={name}` must be above this check"
@@ -1781,6 +1855,20 @@ impl State {
         Ok(name.to_owned())
     }
 
+    /// Returns the name in a value such as `first.tsn`, for a message of the testobject.
+    fn message_reference(&self, value: &str) -> Result<String> {
+        let name = value.strip_suffix(".tsn").unwrap_or_default();
+        ensure!(
+            matches!(self.names.get(name), Some(Named::Message { .. })),
+            "`{value}` is not the TSN of a message of the testobject"
+        );
+        ensure!(
+            self.names[name] == Named::Message { received: true },
+            "`wait diagtool sctp.data of={name}` must be above this line, only what has arrived can be acknowledged"
+        );
+        Ok(name.to_owned())
+    }
+
     /// Returns the name in a value such as `reset1.seq`.
     fn reset_reference(&self, value: &str) -> Result<String> {
         let name = value.strip_suffix(".seq").unwrap_or_default();
@@ -1950,16 +2038,21 @@ fn duration(key: &str, value: &str) -> Result<Duration> {
 /// The length of a message whose text starts with its name.
 fn message_size(value: &str, name: &str) -> Result<u16> {
     let size = number("size", value)?;
-    ensure!(
-        usize::from(size) >= name.len(),
-        "`size` must be at least {}, because the text starts with `{name}`",
-        name.len()
-    );
+    check_minimum_size(u64::from(size), name)?;
     ensure!(
         size <= MAX_MESSAGE_SIZE,
         "`size` can be at most {MAX_MESSAGE_SIZE}, because the message has to fit into one packet"
     );
     Ok(size)
+}
+
+fn check_minimum_size(size: u64, name: &str) -> Result<()> {
+    ensure!(
+        size >= name.len() as u64,
+        "`size` must be at least {}, because the text starts with `{name}`",
+        name.len()
+    );
+    Ok(())
 }
 
 fn size(key: &str, value: &str) -> Result<Size> {
@@ -2375,6 +2468,83 @@ mod tests {
         assert!(size("1401").contains("can be at most 1400"));
         assert!(size("1K").contains("`size` must be a number"));
         assert!(size("70000").contains("`size` must be a number"));
+    }
+
+    #[test]
+    fn checks_the_size_of_a_message_with_fragments() {
+        let send = |fields| format!("send testobj sctp.message sid=1 {fields} as large\n");
+        let sizes = ["size=5", "size=6000 max_rtx=0", "size=64K count=2"].map(|fields| {
+            let setup = SETUP.replace("ext=reconfig", "ext=forward_tsn");
+            let spec = Spec::parse(&format!("{HEADER}{setup}{}", send(fields))).unwrap();
+            let action = spec.statements().last().unwrap().action.clone();
+            match action {
+                Action::Send { size, .. } => size.unwrap().bytes(),
+                _ => panic!("no message"),
+            }
+        });
+        assert_eq!(sizes, [5, 6000, 65536]);
+        let size = |size| error(&send(size));
+        assert!(
+            size("size=4").contains("must be at least 5, because the text starts with `large`")
+        );
+        assert!(size("size=65537").contains("can be at most 64K"));
+        assert!(size("size=1M").contains("can be at most 64K"));
+        let drop = format!("drop diagtool sctp.data of=large\n{}", send("size=6000"));
+        assert!(error(&drop).contains("`drop` cannot be combined"));
+    }
+
+    #[test]
+    fn checks_a_single_sack() {
+        let start = "stop diagtool sctp.sack\nsend testobj sctp.message sid=1 as a\n";
+        let wait = "wait diagtool sctp.data of=a\n";
+        let sack = "send diagtool sctp.sack cum_tsn=a.tsn\n";
+        let spec = parse(&format!("{start}{wait}{sack}{sack}")).unwrap();
+        let action = &spec.statements().last().unwrap().action;
+        assert_eq!(*action, Action::SendSack("a".to_owned()));
+
+        assert!(error(&format!("{start}{sack}")).contains("`wait diagtool sctp.data of=a` must"));
+        let needs_stop = "needs `stop diagtool sctp.sack` above it";
+        for mode in [
+            "resume diagtool sctp.sack",
+            "delay diagtool sctp.sack by=1ms",
+        ] {
+            assert!(error(&format!("{start}{wait}{mode}\n{sack}")).contains(needs_stop));
+        }
+        let without_stop = "send testobj sctp.message sid=1 as a\n";
+        assert!(error(&format!("{without_stop}{wait}{sack}")).contains(needs_stop));
+        for value in ["a", "b.tsn", "own.tsn"] {
+            let own = "send diagtool sctp.data sid=0 as own\n";
+            let sack = format!("send diagtool sctp.sack cum_tsn={value}\n");
+            let error = error(&format!("{start}{wait}{own}{sack}"));
+            assert!(error.contains(&format!("`{value}` is not the TSN of a message")));
+        }
+    }
+
+    #[test]
+    fn checks_interleaving() {
+        let parse = |option: &str, ext: &str, body: &str| {
+            let setup = SETUP.replace("role=server\n", &format!("role=server\n{option}"));
+            let setup = setup.replace("ext=reconfig", ext);
+            Spec::parse(&format!("{HEADER}{setup}{body}"))
+        };
+        let on = "setup testobj sctp.interleaving=on\n";
+        assert!(parse(on, "ext=forward_tsn,idata", "").is_ok());
+        for (option, ext) in [(on, "ext=forward_tsn"), ("", "ext=idata")] {
+            let error = format!("{:#}", parse(option, ext, "").unwrap_err());
+            assert!(error.contains("need each other"));
+        }
+        let error = |body| {
+            let error = parse(on, "ext=forward_tsn,idata", body).unwrap_err();
+            format!("{error:#}")
+        };
+        assert!(error("send diagtool sctp.data sid=0 as a").contains("only the testobject can"));
+        let skip = "send testobj sctp.message sid=0 max_rtx=0 as a\n\
+                    wait diagtool sctp.forward_tsn of=a\n\
+                    check diagtool sctp.forward_tsn of=a ssn!=a.ssn # x";
+        assert!(error(skip).contains("messages have no SSN"));
+        let off = "setup testobj sctp.interleaving=off\n";
+        let off = parse(off, "ext=idata", "").unwrap_err();
+        assert!(format!("{off:#}").contains("can only be `on`"));
     }
 
     #[test]

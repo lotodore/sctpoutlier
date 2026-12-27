@@ -1,0 +1,45 @@
+sctpoutlier 2
+test    interleaving
+title   The statements about fragments and interleaving, with names as long as possible
+testobj dcsctp
+
+# Only for the tests of the generator, like everything.ospec.txt. These statements
+# cannot be combined with some of the others.
+
+setup   testobj   role=server
+setup   testobj   sctp.interleaving=on
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init ext=reconfig,forward_tsn,idata streams=65535
+connect diagtool
+
+stop    diagtool  sctp.sack
+sync    silent_at_the_moment
+
+# With every field that can be combined with the size.
+send    testobj   sctp.message sid=65534 size=1000 as acknowledged_message
+send    testobj   sctp.message sid=65534 size=64K max_lifetime=100*sctp.rto as expiring_message_001
+send    testobj   sctp.message sid=65534 size=65536 max_rtx=65535 as unreliable_message01
+send    testobj   sctp.message sid=65534 size=6000 count=100000 as repeated_message_001
+
+# Only the first message is acknowledged.
+wait    diagtool  sctp.data of=acknowledged_message rtx>=1
+send    diagtool  sctp.sack cum_tsn=acknowledged_message.tsn
+wait    diagtool  sctp.data of=expiring_message_001 rtx>=1
+resume  diagtool  sctp.sack
+wait    diagtool  sctp.data of=unreliable_message01
+
+sync    all_messages_handled
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data of=repeated_message_001       # the message was not sent
+check   diagtool  no sctp.data rtx of=unreliable_message01   # the message was not retransmitted
+check   diagtool  sctp.data rtx>=2 of=acknowledged_message   # it was retransmitted again
+
+# As soon as a message has been abandoned, the next one is sent.
+wait    testobj   sctp.send_failed
+send    testobj   sctp.message sid=65534 size=3000 as substitute_message01
+wait    diagtool  sctp.forward_tsn of=expiring_message_001
+
+observe diagtool  until=sctp.data of=substitute_message01
+check   testobj   crash   # the testobject has crashed

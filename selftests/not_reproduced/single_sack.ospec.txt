@@ -1,0 +1,35 @@
+sctpoutlier 2
+test    single_sack
+title   Only the first of two messages is acknowledged
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. Two messages have arrived, but a single SACK only
+# acknowledges the first one, as if it had been sent earlier. After that, only the second one
+# may be retransmitted. The condition is not fulfilled and the result is always NOT
+# REPRODUCED.
+
+setup   testobj   role=server
+# Without this, a packet that is not full would wait for an acknowledgement.
+setup   testobj   sctp.nodelay=on
+setup   testobj   sctp.rto=200ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+stop    diagtool  sctp.sack
+sync    silent
+
+# Two of them do not fit into one packet. After a timeout, only the first one is
+# retransmitted until it is acknowledged.
+send    testobj   sctp.message sid=0 size=1000 as first
+send    testobj   sctp.message sid=0 size=1000 as second
+wait    diagtool  sctp.data of=second
+wait    diagtool  sctp.data of=first rtx>=1
+
+send    diagtool  sctp.sack cum_tsn=first.tsn
+wait    diagtool  sctp.data of=second rtx>=2
+
+resume  diagtool  sctp.sack
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx>=2 of=first   # retransmitted although it was acknowledged

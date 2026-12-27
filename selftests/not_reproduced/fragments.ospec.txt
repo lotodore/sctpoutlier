@@ -1,0 +1,32 @@
+sctpoutlier 2
+test    fragments
+title   Messages that need several packets arrive completely
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. Two messages are too long for one packet, so the
+# implementation splits them into fragments. The diagtool has to find the fragments that
+# belong together. When both messages have arrived, everything can be acknowledged. The
+# condition is not fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+# Without this, a packet that is not full would wait for an acknowledgement.
+setup   testobj   sctp.nodelay=on
+setup   testobj   sctp.rto=100ms
+
+setup   diagtool  sctp.init streams=2
+connect diagtool
+
+# The first fragment of this message is retransmitted.
+stop    diagtool  sctp.sack
+sync    silent
+send    testobj   sctp.message sid=0 size=3000 as fragmented
+wait    diagtool  sctp.data of=fragmented rtx>=1
+resume  diagtool  sctp.sack
+
+send    testobj   sctp.message sid=1 size=64K as largest
+send    testobj   sctp.message sid=0 as last
+wait    diagtool  sctp.data of=largest
+wait    diagtool  sctp.data of=last
+wait    testobj   sctp.dry
+sync    acknowledged
+check   testobj   sctp.status unack>=1   # not all fragments were acknowledged

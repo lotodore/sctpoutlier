@@ -15,6 +15,18 @@
 #include <sys/socket.h>
 #include <usrsctp.h>
 
+//# if idata
+/*
+ * Message interleaving (RFC 8260): fragments of messages of other streams may be
+ * between the fragments of a message. usrsctp supports this, but usrsctp.h does not
+ * contain the two values. They are from netinet/sctp.h and netinet/sctp_uio.h there.
+ */
+#ifndef SCTP_INTERLEAVING_SUPPORTED
+#define SCTP_INTERLEAVING_SUPPORTED 0x00001206
+#endif
+#define FRAGMENTS_OF_ANY_STREAM 2 /* for SCTP_FRAGMENT_INTERLEAVE */
+
+//# end
 /* Connection to the diagtool. Everything written to it appears in its log. */
 extern FILE *to_diagtool;
 
@@ -43,6 +55,7 @@ struct socket *accept_association(struct socket *sock, const char *id);
 
 /* What the application does */
 void report_messages(struct socket *assoc);
+const char *filled_up(const char *name, size_t length);
 bool send_message(struct socket *assoc, uint16_t sid, const char *text);
 bool send_unreliable_message(struct socket *assoc, uint16_t sid, const char *text, uint32_t max_rtx);
 bool send_expiring_message(struct socket *assoc, uint16_t sid, const char *text, uint32_t milliseconds);

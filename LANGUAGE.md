@@ -77,8 +77,8 @@ check   testobj   no sctp.message of=old     # what this condition means
   specification. If the file already has the current version, it is only formatted. What
   cannot be converted with the same meaning is an error.
 - **Values.** `as old` names a message or a stream reset. The name is also the text
-  that is sent, unless `size` makes it longer. `old.tsn` is the TSN of the message,
-  `reset1.seq` the request number of the stream reset.
+  that is sent, unless `size` makes it longer. `old.tsn` is the TSN of the message, or of
+  its last fragment. `reset1.seq` is the request number of the stream reset.
 - **Times.** A number with a unit (`20ms`, `1s`), or derived from the retransmission
   timeout (`sctp.rto`, `5*sctp.rto`, `sctp.rto/2`), which has to be set above. A test
   should need only one number, and the rest should follow from it.
@@ -98,10 +98,11 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup testobj sctp.rto=<time>` | retransmission timeout (RTO), used as initial value, minimum and maximum |
 | `setup testobj sctp.heartbeat=<time>` | send a HEARTBEAT after this time without sending anything else |
 | `setup testobj sctp.nodelay=on` | no Nagle algorithm. dcsctp has none |
+| `setup testobj sctp.interleaving=on` | message interleaving (RFC 8260), see below. Only together with `idata` in `ext` |
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
 | `setup testobj sctp.rcvbuf=5K` | size of the receive buffer, written in the same way, at least 1500 bytes. Without it, the default of the implementation |
 | `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
-| `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets) and `forward_tsn` (abandoned messages). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
+| `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
 | `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
 | `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
@@ -111,6 +112,7 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `delay diagtool sctp.sack by=<time>` | acknowledge new data later from now on. For the sender, this is like a slower network and raises its RTO |
 | `delay diagtool sctp.sack until=rtx` | from now on, only acknowledge data that has been retransmitted. This is like a lost first packet, but does not depend on a time |
 | `resume diagtool sctp.sack` | acknowledge immediately again, including what has arrived in the meantime. Only below `stop` or `delay`, because every test starts like this |
+| `send diagtool sctp.sack cum_tsn=<name>.tsn` | send one SACK that acknowledges everything up to this message of the testobject, but nothing after it, see below. Only below `stop diagtool sctp.sack` |
 | `drop diagtool sctp.data of=<name>[,<name>]` | treat the first transmission of these messages of the testobject as lost. The acknowledgements report the gap |
 | `stop diagtool path=<n>` | the path fails: everything that arrives there from now on is lost |
 | `resume diagtool path=<n>` | the path works again |
@@ -118,14 +120,14 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `wait diagtool sctp.sack cum_tsn>=<name>.tsn` | wait until a SACK acknowledges everything up to this message |
 | `wait diagtool sctp.sack of=<name>` | wait until a SACK reports this message as received, even if an earlier one is missing |
 | `wait diagtool sctp.reconfig_resp req=<reset>.seq [result=performed\|in_progress]` | wait for the answer to a stream reset, any other result is an error |
-| `wait diagtool sctp.data of=<name> [rtx>=<n>]` | wait for a message or for its retransmissions |
+| `wait diagtool sctp.data of=<name> [rtx>=<n>]` | wait for a message, with all of its fragments, or for its retransmissions |
 | `wait diagtool sctp.data of=<name> path=<n>` | wait until a message arrives on this path, no matter whether it is a retransmission |
 | `wait diagtool sctp.abort` | wait for an ABORT |
 | `wait diagtool sctp.forward_tsn of=<name>` | wait until a FORWARD-TSN skips a message with `max_rtx` or `max_lifetime` |
 | `observe diagtool until=sctp.heartbeat [path=<n>]` | observe until the testobject sends a HEARTBEAT, so it was idle |
 | `observe diagtool until=sctp.data of=<name>` | observe until this message arrives at the diagtool |
 | `observe diagtool for=<time>` | observe for this time |
-| `send testobj sctp.message sid=<n> [count=<n> [each=sctp.dry]] as <name>` | send messages, with `each=sctp.dry` one after the other has been acknowledged |
+| `send testobj sctp.message sid=<n> [size=<n>] [count=<n> [each=sctp.dry]] as <name>` | send messages, with `each=sctp.dry` one after the other has been acknowledged. `size` is possible in the next two lines as well |
 | `send testobj sctp.message sid=<n> max_rtx=<n> [count=<n>] as <name>` | send messages that are abandoned instead of being retransmitted more often than this (partial reliability) |
 | `send testobj sctp.message sid=<n> max_lifetime=<time> [count=<n>] as <name>` | send messages that are abandoned when this time has passed since the application sent them (partial reliability) |
 | `flood testobj sctp.message sid=<n> as <name> until=<sync>` | send without a break until the diagtool arrives at this sync point further down. The testobject cannot do anything else until then |
@@ -317,13 +319,67 @@ SSN 0, and again after a reset of the stream.
 
 **Size of a message.** `size` is the length of the text in bytes. The text starts with the
 name and is filled up with dots, so `of=<name>` still finds the message. `size` cannot be
-less than the length of the name and is at most 1400, so that the message fits into one packet.
+less than the length of the name. A message of the diagtool has at most 1400 bytes, so that it
+fits into one packet. A message of the testobject can have up to 64K and is then sent in several
+fragments, see below.
 
 - In a test with `size`, the packet log shows `"fill1" length=1000` instead of the dots, and
   the testobject reports the length as well. A message with another length does not count as
   received.
-- With `size` or `sctp.rcvbuf`, the packet log also shows the free space in the receive buffer
-  that the testobject announces (`a_rwnd`).
+- With `size` for a message of the diagtool or with `sctp.rcvbuf`, the packet log also shows
+  the free space in the receive buffer that the testobject announces (`a_rwnd`).
+
+**Fragments.** The implementation under test splits a message that does not fit into one packet:
+
+```
+setup   testobj   sctp.nodelay=on
+send    testobj   sctp.message sid=0 size=6000 as large
+wait    diagtool  sctp.data of=large
+```
+
+- The diagtool finds the fragments that belong together. `wait diagtool sctp.data of=<name>`
+  waits for all of them, and `<name>.tsn` is the TSN of the last one. The same applies to
+  `wait diagtool sctp.forward_tsn of=<name>`.
+- `rtx`, `no sctp.data` and `observe diagtool until=sctp.data` are about the first fragment.
+- Without `sctp.nodelay=on`, usrsctp keeps the last fragment until everything before it has been
+  acknowledged, because it does not fill a packet.
+- Below `stop diagtool sctp.sack`, only as much arrives as fits into the congestion window. A
+  larger message is never complete there, so do not wait for it.
+- `drop` and `path` cannot name such a message.
+
+**Message interleaving.** With it, fragments of messages on other streams can be sent between
+the fragments of a long message. Otherwise, all fragments of a message have consecutive TSNs.
+
+```
+setup   testobj   sctp.interleaving=on
+setup   diagtool  sctp.init ext=forward_tsn,idata streams=4
+```
+
+- Each of the two lines needs the other one, because both sides have to support it.
+- The testobject then sends I-DATA instead of DATA and I-FORWARD-TSN instead of FORWARD-TSN. In
+  a specification, they are still called `sctp.data` and `sctp.forward_tsn`. The packet log
+  shows their real names, the number of the message (MID) and of the fragment (FSN).
+- Only the testobject can send messages. The diagtool does not know how to send I-DATA.
+- There is no SSN, so `ssn!=` is not possible.
+
+**A single SACK.** `send diagtool sctp.sack` is like a SACK that was sent earlier and arrives
+late. After it, the sender only knows that a part of its messages has arrived:
+
+```
+stop    diagtool  sctp.sack
+sync    silent
+send    testobj   sctp.message sid=0 as first
+send    testobj   sctp.message sid=0 as second
+wait    diagtool  sctp.data of=second
+wait    diagtool  sctp.data of=first
+send    diagtool  sctp.sack cum_tsn=first.tsn
+```
+
+- The message has to be from the testobject, and `wait diagtool sctp.data of=<name>` is required
+  above, because only what has arrived can be acknowledged.
+- The SACK reports no gaps, although more has arrived. The testobject can therefore retransmit
+  what comes after this message.
+- `stop` stays in effect. A `resume` further down acknowledges the rest.
 
 **A full receive buffer.** Messages stay in the buffer as long as an earlier one on their stream
 is missing:

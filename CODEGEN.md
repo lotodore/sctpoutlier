@@ -90,7 +90,8 @@ one bug, and it must not change the meaning of existing specifications.
    Surround lines in `base/` that other tests do not need with marks.
 3. Add the statement to `testdata/everything.ospec.txt` and to the tables in `LANGUAGE.md`.
    If it cannot be combined with the others there, `testdata/abandoned.ospec.txt` is an
-   example of a separate file, for two paths there is `testdata/paths.ospec.txt`.
+   example of a separate file. For two paths, there is `testdata/paths.ospec.txt`, for
+   fragments and interleaving `testdata/interleaving.ospec.txt`.
 4. If it can be tested without a bug, add it to a specification in `selftests/`.
 5. `cargo test`, then `cargo run -- selftest`, and once more with `--testobj usrsctp` and
    `--testobj cppdcsctp`.

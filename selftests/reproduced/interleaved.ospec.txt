@@ -1,0 +1,34 @@
+sctpoutlier 2
+test    interleaved
+title   A short message overtakes the rest of a long one on another stream
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. With message interleaving (RFC 8260), fragments of
+# messages of other streams can be sent between the fragments of a long message. The short
+# message is sent after the long one, but it is complete first. The condition is always
+# fulfilled and the result is always REPRODUCED. Without interleaving, the long message
+# would have been sent and acknowledged completely by then.
+
+setup   testobj   role=server
+# Without this, a packet that is not full would wait for an acknowledgement.
+setup   testobj   sctp.nodelay=on
+setup   testobj   sctp.interleaving=on
+
+setup   diagtool  sctp.init ext=idata streams=2
+connect diagtool
+
+# The long message is much larger than the congestion window. Without acknowledgements,
+# only its beginning is sent, so the rest is still waiting when the short one is added.
+stop    diagtool  sctp.sack
+sync    silent
+send    testobj   sctp.message sid=0 size=64K as long
+send    testobj   sctp.message sid=1 size=3000 as short
+sync    queued
+
+resume  diagtool  sctp.sack
+wait    diagtool  sctp.data of=short
+
+# From now on, nothing more is acknowledged, so the rest of the long message has to wait.
+stop    diagtool  sctp.sack
+sync    interleaved
+check   testobj   sctp.status unack>=1   # the long message is not complete yet

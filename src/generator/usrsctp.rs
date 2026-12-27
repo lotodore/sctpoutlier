@@ -216,6 +216,21 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
             );
             set_option("IPPROTO_SCTP", "SCTP_ENABLE_STREAM_RESET", "allow_reset")
         }
+        // usrsctp rejects the second option without the first one.
+        Action::EnableInterleaving => {
+            parts.variables.extend([
+                "int level = FRAGMENTS_OF_ANY_STREAM;",
+                "struct sctp_assoc_value interleaving = { .assoc_value = 1 };",
+            ]);
+            return vec![
+                set_option("IPPROTO_SCTP", "SCTP_FRAGMENT_INTERLEAVE", "level"),
+                set_option(
+                    "IPPROTO_SCTP",
+                    "SCTP_INTERLEAVING_SUPPORTED",
+                    "interleaving",
+                ),
+            ];
+        }
         Action::SetRto(rto) => {
             let (name, millis) = ("RTO".to_owned(), rto.as_millis().to_string());
             let meaning = "retransmission timeout in milliseconds";
@@ -260,43 +275,51 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
             return Vec::new();
         }
         // The function must return to usrsctp, even after an error.
-        Action::Send { name, sid, .. } if parts.in_callback => {
-            return vec![
-                format!("if (!send_message(assoc, {sid}, \"{name}\"))"),
-                format!("\tfprintf(to_diagtool, \"cannot send \\\"{name}\\\"\\n\");"),
-            ];
+        Action::Send {
+            name, sid, size, ..
+        } if parts.in_callback => {
+            let mut code = Vec::new();
+            let text = c_text(name, *size, &mut code, parts);
+            code.push(format!("if (!send_message(assoc, {sid}, {text}))"));
+            code.push(format!(
+                "\tfprintf(to_diagtool, \"cannot send \\\"{name}\\\"\\n\");"
+            ));
+            return code;
         }
         Action::Send {
             name,
             sid,
             count,
             each_acknowledged,
+            size,
             limit,
         } => {
+            let mut code = Vec::new();
+            let text = c_text(name, *size, &mut code, parts);
             let call = match limit {
                 Some(Limit::Retransmissions(times)) => {
-                    format!("send_unreliable_message(assoc, {sid}, \"{name}\", {times})")
+                    format!("send_unreliable_message(assoc, {sid}, {text}, {times})")
                 }
                 Some(Limit::Lifetime(time)) => {
                     let constant = format!("{}_LIFETIME", name.to_uppercase());
-                    let call =
-                        format!("send_expiring_message(assoc, {sid}, \"{name}\", {constant})");
+                    let call = format!("send_expiring_message(assoc, {sid}, {text}, {constant})");
                     let meaning = "in milliseconds, then it is abandoned";
                     parts.constants.push((constant, c_time(*time), meaning));
                     call
                 }
-                None => format!("send_message(assoc, {sid}, \"{name}\")"),
+                None => format!("send_message(assoc, {sid}, {text})"),
             };
             let send = format!("check({call}, \"usrsctp_sendv\");");
             let Some(count) = count else {
-                return vec![send];
+                code.push(send);
+                return code;
             };
             let constant = format!("{}_MESSAGES", name.to_uppercase());
             let head = format!("for (int i = 0; i < {constant}; i++)");
             parts
                 .constants
                 .push((constant, count.to_string(), "how many to send"));
-            return if *each_acknowledged {
+            code.extend(if *each_acknowledged {
                 vec![
                     format!("{head} {{"),
                     format!("\t{send}"),
@@ -305,7 +328,8 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
                 ]
             } else {
                 vec![head, format!("\t{send}")]
-            };
+            });
+            return code;
         }
         Action::Flood { name, sid, .. } => {
             parts.flood = true;
@@ -317,6 +341,20 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
         _ => return Vec::new(),
     };
     vec![line]
+}
+
+/// The text of a message. If it is longer than the name, one more line of code creates it.
+fn c_text(name: &str, size: Option<Size>, code: &mut Vec<String>, parts: &mut CParts) -> String {
+    let Some(size) = size else {
+        return format!("\"{name}\"");
+    };
+    let constant = format!("{}_LENGTH", name.to_uppercase());
+    code.push(format!(
+        "const char *{name}_text = filled_up(\"{name}\", {constant});"
+    ));
+    let meaning = "length of the message in bytes";
+    parts.constants.push((constant, c_size(size), meaning));
+    format!("{name}_text")
 }
 
 /// A time in milliseconds.

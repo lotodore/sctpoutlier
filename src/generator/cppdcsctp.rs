@@ -103,6 +103,7 @@ fn testobject_code(action: &Action, parts: &mut CppParts) -> Vec<String> {
         Action::EnableStreamReset => {
             "// Nothing to do, dcsctp accepts stream resets by default.".to_owned()
         }
+        Action::EnableInterleaving => "options.enable_message_interleaving = true;".to_owned(),
         Action::DisableNagle => "// Nothing to do, dcsctp has no such option.".to_owned(),
         Action::SetAddresses(_) => {
             "// Nothing to do here, see open_udp_socket() in testobject_base.cc.".to_owned()
@@ -148,36 +149,49 @@ fn testobject_code(action: &Action, parts: &mut CppParts) -> Vec<String> {
             sid,
             count,
             each_acknowledged,
+            size,
             limit,
         } => {
+            let mut code = Vec::new();
+            let mut text = format!("\"{name}\"");
+            if let Some(size) = size {
+                let constant = format!("{}_LENGTH", name.to_uppercase());
+                code.push(format!(
+                    "const std::string {name}_text = filled_up({text}, {constant});"
+                ));
+                text = format!("{name}_text");
+                let meaning = "Length of the message in bytes.";
+                parts
+                    .constants
+                    .push(("size_t", constant, cpp_size(*size), meaning));
+            }
             let call = match limit {
                 Some(Limit::Retransmissions(times)) => {
-                    format!("send_unreliable_message({sid}, \"{name}\", {times})")
+                    format!("send_unreliable_message({sid}, {text}, {times})")
                 }
                 Some(Limit::Lifetime(time)) => {
                     let constant = format!("{}_LIFETIME", name.to_uppercase());
-                    let call = format!("send_expiring_message({sid}, \"{name}\", {constant})");
+                    let call = format!("send_expiring_message({sid}, {text}, {constant})");
                     let meaning = "In milliseconds, then the message is abandoned.";
                     parts
                         .constants
                         .push(("int", constant, cpp_time(*time), meaning));
                     call
                 }
-                None => format!("send_message({sid}, \"{name}\")"),
+                None => format!("send_message({sid}, {text})"),
             };
             let send = format!("check(testobject.{call}, \"cannot send\");");
             let Some(count) = count else {
-                return vec![send];
+                code.push(send);
+                return code;
             };
             let constant = format!("{}_MESSAGES", name.to_uppercase());
-            let mut code = vec![
-                format!("for (int i = 0; i < {constant}; i++) {{"),
-                format!("  {send}"),
-                "}".to_owned(),
-            ];
+            code.push(format!("for (int i = 0; i < {constant}; i++) {{"));
+            code.push(format!("  {send}"));
             if *each_acknowledged {
-                code.insert(2, "  testobject.wait_until_acknowledged();".to_owned());
+                code.push("  testobject.wait_until_acknowledged();".to_owned());
             }
+            code.push("}".to_owned());
             let meaning = "How many messages to send.";
             parts
                 .constants

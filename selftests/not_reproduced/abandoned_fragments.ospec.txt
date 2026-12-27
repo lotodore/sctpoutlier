@@ -1,0 +1,31 @@
+sctpoutlier 2
+test    abandoned_fragments
+title   A message with several fragments is abandoned with message interleaving
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. A message with several fragments expires before it is
+# acknowledged. With message interleaving (RFC 8260), the implementation announces this with
+# an I-FORWARD-TSN. After that, it must not retransmit the message any more. The condition is
+# not fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+# Without this, a packet that is not full would wait for an acknowledgement.
+setup   testobj   sctp.nodelay=on
+setup   testobj   sctp.interleaving=on
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init ext=forward_tsn,idata streams=1
+connect diagtool
+
+stop    diagtool  sctp.sack
+sync    silent
+send    testobj   sctp.message sid=0 size=3000 max_lifetime=sctp.rto/2 as expiring
+wait    diagtool  sctp.data of=expiring
+wait    diagtool  sctp.forward_tsn of=expiring
+
+resume  diagtool  sctp.sack
+send    testobj   sctp.message sid=0 as later
+wait    diagtool  sctp.data of=later
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx>=1 of=expiring   # retransmitted although it was abandoned
