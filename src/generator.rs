@@ -336,6 +336,10 @@ fn used_variables(spec: &Spec) -> BTreeSet<String> {
     let mut used = BTreeSet::new();
     for statement in spec.statements() {
         match &statement.action {
+            // Only matters for a message that is held back, it may never be sent.
+            Action::Release { name, .. }
+            | Action::WaitSack(name)
+            | Action::ResetStreams { last: name, .. } => used.insert(name.clone()),
             Action::WaitResetResult { reset, .. } => used.insert(reset.clone()),
             Action::CheckResetResult { reset, .. } => used.insert(format!("{reset}_result")),
             Action::WaitMessage {
@@ -460,6 +464,10 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
                 Some(ssn) => format!("diagtool.data({sid}, {ssn}, {text});"),
                 None => format!("diagtool.unordered_data({sid}, {text});"),
             };
+            if *hold && !used(name) {
+                let comment = format!("// \"{name}\" takes the next TSN, but it is never sent.");
+                return vec![comment, call];
+            }
             let mut code = assign(name, &call);
             if !hold {
                 code.push(send(name, *path));
@@ -951,7 +959,8 @@ mod tests {
     }
 
     /// The compiler finds everything in the diagtool that is missing or not used. The
-    /// testobjects need an SCTP stack, so the self test compiles them.
+    /// testobjects need an SCTP stack, so the self test compiles them. Without cargo, this
+    /// also makes sure that the diagtool does not use dcsctp.
     #[test]
     fn diagtool_contains_only_what_it_needs() {
         let dir = std::env::temp_dir().join(format!("sctpoutlier-{}", std::process::id()));
@@ -1017,6 +1026,29 @@ mod tests {
         let output = rustfmt.wait_with_output().unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(), code);
+    }
+
+    #[test]
+    fn a_message_that_is_never_sent_only_has_a_name_if_it_is_used() {
+        let code = |rest: &str| {
+            let text = format!(
+                "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\n\
+                 setup testobj role=server\nsetup testobj sctp.enable_stream_reset=on\n\
+                 setup diagtool sctp.init ext=reconfig streams=1\nconnect diagtool\n\
+                 hold diagtool sctp.data sid=0 as lost\n{rest}"
+            );
+            content(&text, Stack::Dcsctp, "diagtool.rs")
+        };
+        let call = "diagtool.data(0, 0, \"lost\");\n";
+        assert!(code("").contains(&format!("is never sent.\n    {call}")));
+        for rest in [
+            "release diagtool lost\n",
+            "send diagtool sctp.reconfig out_reset sids=0 last_tsn=lost.tsn as reset\n",
+        ] {
+            let code = code(rest);
+            assert!(code.contains(&format!("    let lost = {call}")));
+            assert!(!code.contains("is never sent"));
+        }
     }
 
     #[test]

@@ -988,12 +988,6 @@ impl State {
         if let Some(sync) = &self.open_sync {
             bail!("`until={sync}` needs a `sync {sync}` further down");
         }
-        for (name, named) in &self.names {
-            ensure!(
-                *named != Named::Data { sent: false },
-                "`{name}` is held back, but `release diagtool {name}` is missing"
-            );
-        }
         for name in &self.dropped {
             self.message(name)?;
         }
@@ -2112,9 +2106,16 @@ mod tests {
         );
         assert!(missing(&format!("{HEADER}setup testobj server")).contains("<setting>=<value>"));
         assert!(missing(&format!("{HEADER}sync a")).contains("must come first"));
-        assert!(
-            error("hold diagtool sctp.data sid=0 as a").contains("`release diagtool a` is missing")
-        );
+    }
+
+    #[test]
+    fn a_message_can_be_held_back_until_the_end() {
+        let hold = "hold diagtool sctp.data sid=0 as a\n";
+        parse(hold).unwrap();
+        let observe = "observe diagtool for=1s\n";
+        let check = "check testobj no sctp.message of=a # x\n";
+        let error = error(&format!("{hold}{observe}{check}"));
+        assert!(error.contains("`a` is not a message the diagtool has sent"));
     }
 
     #[test]

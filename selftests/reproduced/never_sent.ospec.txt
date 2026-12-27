@@ -1,0 +1,29 @@
+sctpoutlier 2
+test    never_sent
+title   A message that is never sent stays missing
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool assigns the numbers of a message (TSN
+# and SSN), but never sends it. Every correct SCTP implementation then defers a stream
+# reset and does not deliver the next message. Both conditions are fulfilled and the
+# result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.enable_stream_reset=on
+
+setup   diagtool  sctp.init ext=reconfig streams=1
+connect diagtool
+
+# "lost" is missing until the end.
+hold    diagtool  sctp.data sid=0 as lost
+send    diagtool  sctp.data sid=0 as next
+wait    diagtool  sctp.sack of=next
+
+# The reset has to wait for everything up to "next".
+send    diagtool  sctp.reconfig out_reset sids=0 last_tsn=next.tsn as reset
+wait    diagtool  sctp.reconfig_resp req=reset.seq
+
+# No other message is sent that could show that this one is missing.
+observe diagtool  for=1s
+check   testobj   no sctp.message of=next                               # the message has to wait for the one before
+check   diagtool  sctp.reconfig_resp req=reset.seq result=in_progress   # a message was missing

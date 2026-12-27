@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Writes the generated code to disk, builds the two programs of a test with one
-//! compiler call each and collects the files for a gist. The compiler calls are the
-//! same as without this program, and every call is printed.
+//! Writes the generated code to disk, builds the two programs of a test and collects the
+//! files for a gist. The calls of the compilers and of cargo are the same as without this
+//! program, and every call is printed.
 
 use std::env;
 use std::ffi::OsString;
@@ -298,11 +298,14 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
         remove_if_present(&diagtool)?;
         remove_if_present(&testobject)?;
     }
-    let mut call = rust_call(&code, &diagtool);
-    if options.deny_warnings {
-        call.args(["-D", "warnings"]);
+    // With dcsctp, cargo is needed anyway and builds both programs.
+    if test.stack != Stack::Dcsctp {
+        let mut call = rust_call(&code, &diagtool);
+        if options.deny_warnings {
+            call.args(["-D", "warnings"]);
+        }
+        run("rust", &mut call, options.dry_run)?;
     }
-    run("rust", &mut call, options.dry_run)?;
     match test.stack {
         Stack::Usrsctp => {
             let prefix = find_usrsctp(options.usrsctp.as_deref())?;
@@ -316,28 +319,38 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
         }
         Stack::Dcsctp => {
             let target = test.cargo_target();
-            // Only `cargo rustc` accepts arguments for the compiler, otherwise it does the same.
-            let command = match options.deny_warnings {
-                true => "rustc",
-                false => "build",
-            };
-            let mut call = cargo_call(command, &code, &target);
             let dir = options.dcsctp.as_deref().map(find_dcsctp).transpose()?;
             if let Some(dir) = &dir {
                 println!("dcsctp   {}", dir.display());
-                // Unlike a `[patch]`, this leaves `Cargo.toml` and `Cargo.lock` alone.
-                call.arg("--config").arg(format!("paths=[{dir:?}]"));
             }
             test.print_affected(&Found::dcsctp(dir.as_deref()));
-            if options.deny_warnings {
-                // Only for the testobject, not for the crates it needs.
-                call.args(["--", "-D", "warnings"]);
+            // Only `cargo rustc` accepts arguments for the compiler, and only for one program
+            // at a time. Otherwise it does the same.
+            let calls: &[&[&str]] = match options.deny_warnings {
+                true => &[
+                    &["rustc", "--bin", "diagtool"],
+                    &["rustc", "--bin", "testobject"],
+                ],
+                false => &[&["build"]],
+            };
+            for command in calls {
+                let mut call = cargo_call(command, &code, &target);
+                if let Some(dir) = &dir {
+                    // Unlike a `[patch]`, this leaves `Cargo.toml` and `Cargo.lock` alone.
+                    call.arg("--config").arg(format!("paths=[{dir:?}]"));
+                }
+                if options.deny_warnings {
+                    // Only for the two programs, not for the crates.
+                    call.args(["--", "-D", "warnings"]);
+                }
+                run("cargo", &mut call, options.dry_run)?;
             }
-            run("cargo", &mut call, options.dry_run)?;
             if !options.dry_run {
-                let built = target.join("release/testobject");
-                fs::copy(&built, &testobject)
-                    .with_context(|| format!("cannot copy {}", built.display()))?;
+                for (name, program) in [("diagtool", &diagtool), ("testobject", &testobject)] {
+                    let built = target.join("release").join(name);
+                    fs::copy(&built, program)
+                        .with_context(|| format!("cannot copy {}", built.display()))?;
+                }
             }
         }
         Stack::Cppdcsctp => {
@@ -598,10 +611,11 @@ fn rust_call(code: &Path, output: &Path) -> Command {
 }
 
 /// `--locked` makes sure that cargo uses exactly the versions in `Cargo.lock`.
-fn cargo_call(command: &str, code: &Path, target: &Path) -> Command {
+fn cargo_call(command: &[&str], code: &Path, target: &Path) -> Command {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
-        .args([command, "--release", "--locked", "--manifest-path"])
+        .args(command)
+        .args(["--release", "--locked", "--manifest-path"])
         .arg(code.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(target);

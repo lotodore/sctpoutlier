@@ -104,7 +104,7 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets) and `forward_tsn` (abandoned messages). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
 | `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
-| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet |
+| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
 | `send diagtool sctp.reconfig out_reset sids=<n>,… last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
 | `stop diagtool sctp.sack` | do not acknowledge anything from now on |

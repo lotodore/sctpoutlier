@@ -181,6 +181,9 @@ mod tests {
         assert!(text.contains("\ngit -C dcsctp checkout v0.1.19\n"));
         let text = readme(dcsctp::locked_release(), Stack::Dcsctp, Stack::Dcsctp);
         assert!(text.contains("\ncargo build --release --locked\n"));
+        // Cargo builds both programs.
+        assert!(text.contains("\n./target/release/diagtool "));
+        assert!(!text.contains("rustc"));
         // A cross-check uses the default version and does not expect the bug.
         let text = readme(commit, Stack::Cppdcsctp, Stack::Dcsctp);
         assert!(text.contains("\ncargo build --release --locked\n"));

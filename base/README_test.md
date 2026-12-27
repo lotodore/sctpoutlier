@@ -102,7 +102,7 @@ reading with `diagtool.rs`.
 <!-- if dcsctp -->
 | `testobject.rs` | what the application on top of dcsctp does |
 | `diagtool_base.rs`, `testobject_base.rs` | common code |
-| `Cargo.toml`, `Cargo.lock` | the versions of dcsctp and of the crates it needs, identical in all tests |
+| `Cargo.toml`, `Cargo.lock` | how to build both programs, and the versions of dcsctp and of the crates it needs, identical in all tests |
 <!-- end -->
 <!-- if cppdcsctp -->
 | `testobject.cc` | what the application on top of dcsctp does |
@@ -134,10 +134,9 @@ With Homebrew on Apple silicon, add `-I/opt/homebrew/include
 Requires Rust. Cargo downloads dcsctp and the crates it needs from crates.io.
 
 ```
-rustc --edition 2024 -O -o diagtool diagtool.rs
 cargo build --release --locked
 
-./diagtool                     # in the first terminal
+./target/release/diagtool      # in the first terminal
 ./target/release/testobject    # in the second terminal
 ```
 <!-- end -->
@@ -149,10 +148,9 @@ uses dcsctp itself from the directory created by git.
 git clone https://github.com/webrtc/dcsctp
 git -C dcsctp checkout {other_version}
 
-rustc --edition 2024 -O -o diagtool diagtool.rs
 cargo build --release --locked --config 'paths=["dcsctp"]'
 
-./diagtool                     # in the first terminal
+./target/release/diagtool      # in the first terminal
 ./target/release/testobject    # in the second terminal
 ```
 <!-- end -->
