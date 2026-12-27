@@ -190,12 +190,26 @@ mod tests {
         let text = readme(dcsctp::locked_release(), Stack::Dcsctp, Stack::Dcsctp);
         assert!(text.contains("\ncargo build --release --locked\n"));
         // Cargo builds both programs.
-        assert!(text.contains("\n./target/release/diagtool "));
+        assert!(text.contains("\n./target/release/diagtool\n"));
         assert!(!text.contains("rustc"));
         // A cross-check uses the default version and does not expect the bug.
         let text = readme(commit, Stack::Cppdcsctp, Stack::Dcsctp);
         assert!(text.contains("\ncargo build --release --locked\n"));
         assert!(!text.contains(commit));
+    }
+
+    /// An interactive zsh does not know comments, and a second program in the same block
+    /// would wait for the first one.
+    #[test]
+    fn commands_can_be_pasted() {
+        for stack in [Stack::Usrsctp, Stack::Dcsctp, Stack::Cppdcsctp] {
+            let text = readme(&spec(), stack);
+            let blocks: Vec<&str> = text.split("```\n").skip(1).step_by(2).collect();
+            assert!(blocks.iter().all(|block| !block.contains(" # ")));
+            let programs = blocks.iter().filter(|block| block.starts_with("./"));
+            assert!(programs.clone().all(|block| block.lines().count() == 1));
+            assert_eq!(programs.count(), 2);
+        }
     }
 
     #[test]

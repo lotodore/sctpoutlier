@@ -59,12 +59,14 @@ close   diagtool  sctp.shutdown
 ```
 
 ```
-cargo outlier language                                # describes the language
-cargo outlier check testspecs/handshake.ospec.txt     # finds mistakes
-cargo outlier build handshake                         # generates the code and builds it
+cargo outlier language
+cargo outlier check testspecs/handshake.ospec.txt
+cargo outlier build handshake
 cargo outlier run handshake --repeat 100
 ```
 
+`language` describes the language, `check` finds mistakes, and `build` generates the code
+and builds it.
 [LANGUAGE.md](LANGUAGE.md) contains the same description of the language.
 [CODEGEN.md](CODEGEN.md) contains the rules for the generated code and explains how to
 add a statement or an implementation.
@@ -122,11 +124,12 @@ sh build-cppdcsctp.sh ~/cppdcsctp-before-fix <commit ID>
 In this repository:
 
 ```
-cargo test                  # generator and generated code, needs no SCTP implementation
-cargo run -- selftest       # builds and runs the self tests with dcsctp
+cargo test
+cargo run -- selftest
 ```
 
-Both only need Rust, no C code is compiled. Cargo downloads dcsctp the first time. As
+`cargo test` checks the generator and the generated code and needs no SCTP implementation.
+`selftest` builds and runs the self tests with dcsctp. Both only need Rust, no C code is compiled. Cargo downloads dcsctp the first time. As
 always with Rust, the system has to have a linker, which is `cc` on macOS and Linux.
 usrsctp and its headers are only needed for the same self test with usrsctp, and the
 library from the section above for the one with cppdcsctp:

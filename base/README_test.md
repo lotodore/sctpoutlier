@@ -119,39 +119,43 @@ The problem described above occurs with this version, others may already contain
 <!-- if usrsctp -->
 Requires Rust, a C compiler and an installed usrsctp.
 
+Build the diagtool:
+
 ```
 rustc --edition 2024 -O -o diagtool diagtool.rs
-cc -O2 -o testobject testobject.c testobject_base.c -lusrsctp -lpthread
-
-./diagtool      # in the first terminal
-./testobject    # in the second terminal
 ```
 
-With Homebrew on Apple silicon, add `-I/opt/homebrew/include
--L/opt/homebrew/lib` to the `cc` command.
+Build the testobject on Linux:
+
+```
+cc -O2 -o testobject testobject.c testobject_base.c -lusrsctp -lpthread
+```
+
+Or on macOS (Apple silicon), with usrsctp from Homebrew (`brew install libusrsctp`):
+
+```
+cc -O2 -o testobject testobject.c testobject_base.c -I/opt/homebrew/include -L/opt/homebrew/lib -lusrsctp -lpthread
+```
 <!-- end -->
 <!-- if dcsctp-default -->
 Requires Rust. Cargo downloads dcsctp and the crates it needs from crates.io.
 
+Build both programs:
+
 ```
 cargo build --release --locked
-
-./target/release/diagtool      # in the first terminal
-./target/release/testobject    # in the second terminal
 ```
 <!-- end -->
 <!-- if dcsctp-other -->
 Requires Rust and git. Cargo downloads the crates that dcsctp needs from crates.io, but
 uses dcsctp itself from the directory created by git.
 
+Download dcsctp and build both programs:
+
 ```
 git clone https://github.com/webrtc/dcsctp
 git -C dcsctp checkout {other_version}
-
 cargo build --release --locked --config 'paths=["dcsctp"]'
-
-./target/release/diagtool      # in the first terminal
-./target/release/testobject    # in the second terminal
 ```
 <!-- end -->
 <!-- if cppdcsctp -->
@@ -176,18 +180,52 @@ sh build-cppdcsctp.sh ~/cppdcsctp {other_version}
 <!-- if cppdcsctp -->
 ```
 
-Then build and run the test:
+Build the diagtool:
 
 ```
 rustc --edition 2024 -O -o diagtool diagtool.rs
-c++ -std=c++20 -O2 -o testobject testobject.cc testobject_base.cc \
-    -isystem ~/cppdcsctp/include -L ~/cppdcsctp/lib -lcppdcsctp -lpthread
-
-./diagtool      # in the first terminal
-./testobject    # in the second terminal
 ```
 
-On macOS, add `-framework CoreFoundation` to the `c++` command.
+Build the testobject on Linux:
+
+```
+c++ -std=c++20 -O2 -o testobject testobject.cc testobject_base.cc \
+    -isystem ~/cppdcsctp/include -L ~/cppdcsctp/lib -lcppdcsctp -lpthread
+```
+
+Or on macOS:
+
+```
+c++ -std=c++20 -O2 -o testobject testobject.cc testobject_base.cc \
+    -isystem ~/cppdcsctp/include -L ~/cppdcsctp/lib -lcppdcsctp -lpthread \
+    -framework CoreFoundation
+```
+<!-- end -->
+
+Run the diagtool:
+
+<!-- if usrsctp, cppdcsctp -->
+```
+./diagtool
+```
+<!-- end -->
+<!-- if dcsctp -->
+```
+./target/release/diagtool
+```
+<!-- end -->
+
+Then run the testobject in the same directory in a second terminal:
+
+<!-- if usrsctp, cppdcsctp -->
+```
+./testobject
+```
+<!-- end -->
+<!-- if dcsctp -->
+```
+./target/release/testobject
+```
 <!-- end -->
 
 ## Result
