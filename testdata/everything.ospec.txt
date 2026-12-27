@@ -9,7 +9,7 @@ testobj dcsctp
 setup   testobj   role=server
 setup   testobj   sctp.enable_stream_reset=on
 setup   testobj   sctp.rto=1500ms
-setup   testobj   sctp.heartbeat=2*sctp.rto
+setup   testobj   sctp.heartbeat=sctp.rto
 setup   testobj   sctp.nodelay=on
 setup   testobj   sctp.sndbuf=4096
 setup   testobj   sctp.rcvbuf=5K
@@ -24,6 +24,7 @@ send    diagtool  sctp.data sid=1 unordered=on size=1400 as unordered_message_01
 release diagtool  held_back_message_01
 send    diagtool  sctp.data sid=2 as additional_message_1
 wait    diagtool  sctp.sack cum_tsn>=last_message_of_test.tsn
+wait    diagtool  sctp.sack of=last_message_of_test
 send    diagtool  sctp.reconfig out_reset sids=1,2,3,4 last_tsn=last_message_of_test.tsn as reset_of_all_streams
 wait    diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq
 send    diagtool  sctp.reconfig out_reset sids=1 last_tsn=last_message_of_test.tsn as reset_of_one_stream1
@@ -70,6 +71,9 @@ observe testobj   until=sctp.ended
 check   testobj   no sctp.message of=held_back_message_01                              # the message was not delivered until the end
 observe diagtool  for=sctp.rto/2
 check   testobj   no sctp.message of=additional_message_1                              # the message was not delivered
+send    diagtool  sctp.data sid=3 as unanswered_message_1
+observe diagtool  for=sctp.rto
+check   diagtool  no sctp.sack                                                         # the message was not answered
 
 close   diagtool  sctp.shutdown
 wait    diagtool  sctp.abort

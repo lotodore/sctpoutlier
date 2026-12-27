@@ -208,6 +208,7 @@ fn testobject_code(action: &Action, parts: &mut CppParts) -> Vec<String> {
 fn cpp_time(time: Time) -> String {
     match time {
         Time::Fixed(duration) => duration.as_millis().to_string(),
+        Time::RtoMultipliedBy(1) => "RTO".to_owned(),
         Time::RtoMultipliedBy(factor) => format!("{factor} * RTO"),
         Time::RtoDividedBy(divisor) => format!("RTO / {divisor}"),
     }

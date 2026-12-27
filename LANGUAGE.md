@@ -75,8 +75,8 @@ check   testobj   no sctp.message of=old     # what this condition means
   that is sent, unless `size` makes it longer. `old.tsn` is the TSN of the message,
   `reset1.seq` the request number of the stream reset.
 - **Times.** A number with a unit (`20ms`, `1s`), or derived from the retransmission
-  timeout (`5*sctp.rto`, `sctp.rto/2`), which has to be set above. A test should
-  need only one number, and the rest should follow from it.
+  timeout (`sctp.rto`, `5*sctp.rto`, `sctp.rto/2`), which has to be set above. A test
+  should need only one number, and the rest should follow from it.
 - **Timeout.** As soon as the testobject has started, the diagtool waits at most 10s for
   each thing the test needs, such as a packet or a report of the testobject. If it does
   not come, the run ends with an error. The timeout is the same for all tests.
@@ -110,7 +110,8 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `stop diagtool path=<n>` | the path fails: everything that arrives there from now on is lost |
 | `resume diagtool path=<n>` | the path works again |
 | `close diagtool sctp.shutdown` | end the association with SHUTDOWN instead of ABORT |
-| `wait diagtool sctp.sack cum_tsn>=<name>.tsn` | wait for an acknowledgement |
+| `wait diagtool sctp.sack cum_tsn>=<name>.tsn` | wait until a SACK acknowledges everything up to this message |
+| `wait diagtool sctp.sack of=<name>` | wait until a SACK reports this message as received, even if an earlier one is missing |
 | `wait diagtool sctp.reconfig_resp req=<reset>.seq [result=performed\|in_progress]` | wait for the answer to a stream reset, any other result is an error |
 | `wait diagtool sctp.data of=<name> [rtx>=<n>]` | wait for a message or for its retransmissions |
 | `wait diagtool sctp.data of=<name> path=<n>` | wait until a message arrives on this path, no matter whether it is a retransmission |
@@ -148,6 +149,7 @@ which line is needed above it, see the next section.
 | `check diagtool no sctp.data rtx of=<name>` | `observe diagtool until=sctp.heartbeat` | the message was not retransmitted |
 | `check diagtool sctp.data rtx[>=<n>] of=<name>` | `observe diagtool until=sctp.heartbeat` | the opposite: the message was retransmitted, with a number at least this often |
 | `check diagtool no sctp.forward_tsn of=<name>` | `observe diagtool for=<time>` | the implementation under test has not skipped the abandoned message, although there was time for it |
+| `check diagtool no sctp.sack` | `observe diagtool for=<time>` | the last message of the diagtool was not answered with a SACK |
 | `check testobj no sctp.message of=<name>` | `observe testobj until=…` or `observe diagtool for=<time>` | the application has not received the message |
 | `check testobj crash` | any `observe` | the testobject has crashed |
 | `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | `wait diagtool sctp.reconfig_resp` without `result` | the stream reset was answered like this |
@@ -158,9 +160,9 @@ which line is needed above it, see the next section.
 
 - **`wait`** is for something that has to happen, with and without the bug. If it does not
   come, the run ends with an error. It may have happened before this line: with `of=<name>`,
-  everything since the start of the test counts. For an acknowledgement, the answer to a
-  stream reset and an ABORT, it is everything since the diagtool last sent a message or a
-  stream reset.
+  everything since the start of the test counts. For `cum_tsn>=`, the answer to a stream
+  reset and an ABORT, it is everything since the diagtool last sent a message or a stream
+  reset.
 - **`observe`** is for something that may or may not happen, because exactly this shows whether
   the bug has occurred. The `check` lines directly below it evaluate what was observed. Every
   `check` with `no` needs an `observe`.
@@ -180,7 +182,8 @@ certain either, the run ends with an error after the timeout.
 - Each `observe` belongs to the `check` lines directly below it. There can be several of
   them. The conditions about `sctp.reconfig_resp` and `ssn!=` are also possible there, but
   at least one line has to depend on `observe`.
-- The same condition is only possible once.
+- The same condition is only possible once, `check diagtool no sctp.sack` once for each
+  message.
 - If the testobject ends unexpectedly in the meantime, for example because the association
   has ended, the run ends with an error. The exceptions are `until=sctp.ended` and
   `check testobj crash`.
@@ -231,10 +234,38 @@ check   diagtool  no sctp.forward_tsn of=lost   # the peer was not told in time 
   therefore requires `wait diagtool sctp.data of=<name>` above `observe`.
 - `check testobj no sctp.message` needs a `sync` above `observe` if the testobject has sent
   something or waited before. Otherwise it might not report messages yet.
+- `check diagtool no sctp.sack` counts from the moment when the message was sent, so a fast
+  answer is not missed.
 - The time is at least 1ms and at most as long as the timeout. During a `flood`, `for=` is
   not possible.
 
 ## Details
+
+**Unanswered messages.** `check diagtool no sctp.sack` is about the message the diagtool has
+sent last with `send` or `release`:
+
+```
+hold    diagtool  sctp.data sid=0 as missing
+send    diagtool  sctp.data sid=0 as before
+wait    diagtool  sctp.sack of=before
+send    diagtool  sctp.data sid=0 as last
+observe diagtool  for=2*sctp.rto
+check   diagtool  no sctp.sack   # the last message was not answered
+```
+
+- Every SACK counts, no matter what it reports. An implementation also has to answer a message
+  that it discards, and such a message is not in the SACK.
+- For the same reason, a late SACK for an earlier message would count as the answer. If the
+  implementation accepts the earlier message, wait for its SACK with `of=<name>` before the
+  next one is sent. `cum_tsn>=` is not sufficient while a message is missing, because the
+  cumulative TSN does not change then.
+- An implementation may wait up to 500ms before it acknowledges a single message. The usual
+  value is 200ms, and the time behind `for=` has to be longer. While a message is missing, it
+  should answer at once.
+- After a stream reset or a SHUTDOWN of the diagtool, the condition is only possible again
+  below the next message.
+- With two paths, both of them have to work from the message to the condition. Otherwise the
+  SACK could be lost.
 
 **FORWARD-TSN.** Two conditions, with different rules for the message:
 

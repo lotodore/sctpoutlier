@@ -480,6 +480,7 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             "diagtool.wait_chunk(\"ABORT\", |c| c.kind == ABORT)?;".to_owned()
         }
         Action::WaitSack(name) => format!("diagtool.wait_sack({name}.tsn())?;"),
+        Action::WaitSackOf(name) => format!("diagtool.wait_sack_of({name}.tsn())?;"),
         Action::WaitResetResult { reset, expected } => {
             let call = format!("diagtool.wait_stream_reset_result({reset})?");
             let variable = format!("{reset}_result");
@@ -615,6 +616,7 @@ fn observed_event(action: &Action, parts: &RustParts) -> Option<String> {
             format!("was_retransmitted({name}_tsn, {times})")
         }
         Action::CheckNotSkipped(name) => format!("was_skipped({name}_tsn)"),
+        Action::CheckNotAnswered(_) => "was_answered_with_sack()".to_owned(),
         Action::CheckCrash => "has_crashed()".to_owned(),
         _ => return None,
     })
@@ -668,6 +670,7 @@ fn condition_name(action: &Action) -> String {
         Action::CheckUnacknowledged => "data_unacknowledged".to_owned(),
         Action::CheckSkippedSsn(name) => format!("{name}_ssn_not_reported"),
         Action::CheckNotSkipped(name) => format!("{name}_not_skipped"),
+        Action::CheckNotAnswered(name) => format!("{name}_not_answered"),
         Action::CheckCrash => "testobject_crashed".to_owned(),
         _ => String::new(),
     }
@@ -750,7 +753,10 @@ fn rust_time(time: Time, parts: &mut RustParts) -> String {
         }
         Time::RtoMultipliedBy(factor) => {
             parts.needs_rto = true;
-            format!("{factor} * RTO")
+            match factor {
+                1 => "RTO".to_owned(),
+                _ => format!("{factor} * RTO"),
+            }
         }
         Time::RtoDividedBy(divisor) => {
             parts.needs_rto = true;

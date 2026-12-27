@@ -1,0 +1,27 @@
+sctpoutlier 2
+test    sack_after_gap
+title   Messages after a gap are acknowledged
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. While a message is missing, an SCTP implementation
+# still acknowledges the later ones. The SACK reports them after a gap, and its cumulative
+# TSN does not change. The result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=500ms
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+# The first message is held back, so there is a gap before the second one.
+hold    diagtool  sctp.data sid=0 as missing
+send    diagtool  sctp.data sid=0 as before
+wait    diagtool  sctp.sack of=before
+
+send    diagtool  sctp.data sid=0 as last
+observe diagtool  for=sctp.rto
+check   diagtool  no sctp.sack   # the last message has not been acknowledged
+
+# Without a gap, everything is acknowledged.
+release diagtool  missing
+wait    diagtool  sctp.sack cum_tsn>=last.tsn

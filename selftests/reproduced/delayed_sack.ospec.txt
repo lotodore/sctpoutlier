@@ -1,0 +1,24 @@
+sctpoutlier 2
+test    delayed_sack
+title   A message is not acknowledged at once
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. An SCTP implementation usually waits up to 200ms
+# before it acknowledges a single message, because it may be able to acknowledge the next
+# one together with it. During the first 50ms, the condition is fulfilled, and the result
+# is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=500ms
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+# The SACK for this message arrives before the next one is sent. It must not count as the
+# answer to it.
+send    diagtool  sctp.data sid=0 as first
+wait    diagtool  sctp.sack of=first
+
+send    diagtool  sctp.data sid=0 as second
+observe diagtool  for=sctp.rto/10
+check   diagtool  no sctp.sack   # the second message has not been acknowledged yet

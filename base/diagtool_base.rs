@@ -279,6 +279,19 @@ impl Chunk {
         entries.collect()
     }
 
+    /// Whether this is a SACK that reports the DATA with this TSN as received, either
+    /// with its cumulative TSN or after a gap.
+    fn acknowledges(&self, tsn: u32) -> bool {
+        let number_of_gaps = (self.u32_at(8) >> 16) as usize;
+        let blocks = self.value.get(12..).unwrap_or(&[]).chunks_exact(4);
+        let after_gap = blocks.take(number_of_gaps).any(|b| {
+            let [first, last] = [[b[0], b[1]], [b[2], b[3]]].map(u16::from_be_bytes);
+            let distance = tsn.wrapping_sub(self.tsn());
+            (u32::from(first)..=u32::from(last)).contains(&distance)
+        });
+        self.kind == SACK && (self.tsn() >= tsn || after_gap)
+    }
+
     /// Lists the TSNs a SACK reports as received after a gap, for the log.
     fn text_of_gaps(&self) -> String {
         let blocks = self.value.get(12..).unwrap_or(&[]).chunks_exact(4);
@@ -833,6 +846,22 @@ impl Diagtool {
     pub fn wait_sack(&mut self, tsn: u32) -> Result<(), String> {
         self.wait_chunk("SACK", |c| c.kind == SACK && c.tsn() >= tsn)?;
         Ok(())
+    }
+
+    /// Waits until the testobject has reported the DATA with this TSN as received, even
+    /// if something before it is missing. Considers everything received since the program
+    /// was started.
+    pub fn wait_sack_of(&mut self, tsn: u32) -> Result<(), String> {
+        let sack = self.find_chunk(0, TIMEOUT, |c| c.acknowledges(tsn))?;
+        sack.ok_or(format!("timeout, no SACK for TSN {tsn}"))?;
+        Ok(())
+    }
+
+    /// Whether a SACK has arrived since the test last sent something, no matter what it
+    /// reports.
+    pub fn was_answered_with_sack(&self) -> bool {
+        let answers = &self.received[self.received_before_send..];
+        answers.iter().any(|c| c.kind == SACK)
     }
 
     /// Waits for DATA with the given text and returns its TSN. Considers everything

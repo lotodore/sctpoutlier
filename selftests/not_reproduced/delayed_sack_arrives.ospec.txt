@@ -1,0 +1,22 @@
+sctpoutlier 2
+test    delayed_sack_arrives
+title   A message is acknowledged after a short time
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. An SCTP implementation may wait before it
+# acknowledges a single message, but at most 500ms. The test observes it for longer than
+# this, so the acknowledgement arrives, and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=500ms
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+send    diagtool  sctp.data sid=0 as first
+wait    diagtool  sctp.sack of=first
+
+# The SACK ends the observation early.
+send    diagtool  sctp.data sid=0 as second
+observe diagtool  for=2*sctp.rto
+check   diagtool  no sctp.sack   # the second message has not been acknowledged

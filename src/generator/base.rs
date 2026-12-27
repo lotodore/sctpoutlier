@@ -57,7 +57,7 @@ fn applies(case: &str, spec: &Spec) -> bool {
             applies("gaps")
                 || applies("paths")
                 || applies("window_in_log")
-                || any(|a| matches!(a, SendData { hold: true, .. }))
+                || any(|a| matches!(a, SendData { hold: true, .. } | WaitSackOf(_)))
         }
         "receives_data_in_order" => applies("receives_data") && !applies("gaps"),
         // SACKs of the diagtool

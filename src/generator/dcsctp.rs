@@ -229,6 +229,7 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
 fn rust_time(time: Time) -> String {
     match time {
         Time::Fixed(duration) => rust_duration(duration),
+        Time::RtoMultipliedBy(1) => "RTO".to_owned(),
         Time::RtoMultipliedBy(factor) => format!("{factor} * RTO"),
         Time::RtoDividedBy(divisor) => format!("RTO / {divisor}"),
     }
