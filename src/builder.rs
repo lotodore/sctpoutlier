@@ -21,7 +21,7 @@ use crate::spec::{Addresses, DSL_VERSION, Stack, Version};
 const TESTSPECS: &str = "testspecs";
 const SPEC_SUFFIX: &str = ".ospec.txt";
 const GENERATED: &str = "generated";
-const CASES: &str = "https://github.com/lotodore/sctpoutlier-cases";
+const SPECS: &str = "https://github.com/lotodore/sctpoutlier-specs";
 /// What `tools/build-cppdcsctp.sh` creates.
 const CPPDCSCTP_LIB: &str = "lib/libcppdcsctp.a";
 
@@ -150,7 +150,7 @@ fn testspecs_in(dir: &Path) -> Result<PathBuf> {
     let testspecs = dir.join(TESTSPECS);
     ensure!(
         testspecs.is_dir(),
-        "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {CASES}"
+        "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {SPECS}"
     );
     Ok(testspecs)
 }
@@ -683,7 +683,7 @@ mod tests {
         fs::copy(SPEC, &file).unwrap();
         let test = Test::load_file(&file, None, &dir.join(GENERATED)).unwrap();
         let error = check_all(&specs).unwrap_err().to_string();
-        assert!(error.contains(CASES), "{error}");
+        assert!(error.contains(SPECS), "{error}");
         assert!(check_all(&dir).is_err());
         generate(&test).unwrap();
         check_all(&dir).unwrap();

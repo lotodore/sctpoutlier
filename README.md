@@ -2,7 +2,7 @@
 
 > [!TIP]
 > **In order to reproduce an SCTP bug or to write a test for one, start with
-> [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases).** It contains tests for
+> [sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs).** It contains tests for
 > usrsctp, dcsctp and WebRTC, and a guide for new ones. This repository is the generator
 > behind them.
 
@@ -32,7 +32,7 @@ writes everything to `generated/`.
 
 ## Commands
 
-[sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases#write-your-own-test)
+[sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs#write-your-own-test)
 explains how to write a test for an SCTP bug. A specification is a text file,
 `testspecs/<test>.ospec.txt`. Every test was made for one of the implementations, which is
 named in the header. This example only sends one message:

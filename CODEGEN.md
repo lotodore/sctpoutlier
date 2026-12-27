@@ -21,7 +21,7 @@ a cross-check. It is in `generated/crosscheck/` and not part of the repository.
 
 [LANGUAGE.md](LANGUAGE.md) describes the language of the specifications. The tests for real
 bugs, with their code, are in
-[sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases). This repository only
+[sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs). This repository only
 contains specifications that test sctpoutlier itself.
 
 ## Rules for the generated code
@@ -96,7 +96,7 @@ one bug, and it must not change the meaning of existing specifications.
    `--testobj cppdcsctp`.
 6. Read the generated code as if somebody else had posted it.
 7. Install the new version and run `cargo outlier check --all` in
-   [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases). It shows whether the
+   [sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs). It shows whether the
    code of the existing tests has changed. If this is intended, run `generate --all` there.
 
 ## A new version of the language

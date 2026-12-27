@@ -65,7 +65,7 @@ Usage: cargo outlier <command>
 Exit codes: 0 expectation met, 1 expectation not met, 2 error
 
 SCTP tests for usrsctp, dcsctp and WebRTC, and how to write one:
-https://github.com/lotodore/sctpoutlier-cases";
+https://github.com/lotodore/sctpoutlier-specs";
 
 /// How much of the hash the generated code contains.
 const HASH_DIGITS: usize = 8;
