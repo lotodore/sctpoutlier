@@ -156,7 +156,13 @@ mod tests {
         let mut spec = spec();
         assert!(!readme(&spec, Stack::Dcsctp).contains("Authors"));
         spec.authors = Some("Jane Doe".to_owned());
-        assert!(readme(&spec, Stack::Dcsctp).contains("\n## Authors\n\nJane Doe\n\nLicense: "));
+        assert!(readme(&spec, Stack::Dcsctp).contains("\n## Authors\n\nJane Doe\n\nGenerated "));
+    }
+
+    #[test]
+    fn links_the_specification() {
+        let link = "(../../../../testspecs/small.ospec.txt)";
+        assert!(readme(&spec(), Stack::Dcsctp).contains(link));
     }
 
     #[test]

@@ -49,7 +49,6 @@ Usage: cargo outlier <command>
         --expect fixed          exit code 0 if the bug does not occur
   clean <test>...               delete programs and logs of a test, also those of
                                 the cross-checks
-  gist <test>                   collect the files to publish, without uploading them
   selftest                      check sctpoutlier itself, in its own directory. Uses
                                 dcsctp, which needs no C or C++ compiler, or the
                                 implementation selected with --testobj
@@ -60,10 +59,13 @@ Usage: cargo outlier <command>
   --testobj usrsctp|dcsctp|cppdcsctp
                                 implementation in the testobject. dcsctp is written in
                                 Rust, cppdcsctp is the C++ implementation of WebRTC.
-                                Without this option, generate, build, run and gist use
-                                the one in the header of the specification
+                                Without this option, generate, build and run use the
+                                one in the header of the specification
 
-Exit codes: 0 expectation met, 1 expectation not met, 2 error";
+Exit codes: 0 expectation met, 1 expectation not met, 2 error
+
+SCTP tests for usrsctp, dcsctp and WebRTC, and how to write one:
+https://github.com/lotodore/sctpoutlier-cases";
 
 /// How much of the hash the generated code contains.
 const HASH_DIGITS: usize = 8;
@@ -222,12 +224,6 @@ fn execute() -> Result<ExitCode> {
                     _ => builder::generate(&test)?,
                 }
             }
-        }
-        Some("gist") => {
-            let [name] = &names[..] else {
-                bail!("gist needs the name of exactly one test\n\n{USAGE}");
-            };
-            builder::gist(&Test::load(name, stack)?)?;
         }
         Some("run") => {
             if all {

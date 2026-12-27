@@ -1,5 +1,11 @@
 # sctpoutlier
 
+> [!TIP]
+> **In order to reproduce an SCTP bug or to write a test for one, start with
+> [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases).** It contains tests for
+> usrsctp, dcsctp and WebRTC, and a guide for new ones. This repository is the generator
+> behind them.
+
 Compiles a test specification for the protocol SCTP into two small programs that reproduce a problem,
 packet by packet. Supports different SCTP implementations.
 
@@ -13,10 +19,6 @@ packet by packet. Supports different SCTP implementations.
 
 The generated code does not depend on sctpoutlier, so it can be posted in an issue.
 
-**Examples:** [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases) contains the
-specifications of real problems and the code that was generated from them. Start there to
-reproduce one of them.
-
 ## Install
 
 Requires Rust.
@@ -28,10 +30,12 @@ cargo install --git https://github.com/lotodore/sctpoutlier sctpoutlier
 This installs `cargo outlier`. It works in every directory that contains `testspecs/`, and
 writes everything to `generated/`.
 
-## Write a test
+## Commands
 
-A specification is a text file, `testspecs/<test>.ospec.txt`. Every test was made for
-one of the implementations, which is named in the header:
+[sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases#write-your-own-test)
+explains how to write a test for an SCTP bug. A specification is a text file,
+`testspecs/<test>.ospec.txt`. Every test was made for one of the implementations, which is
+named in the header. This example only sends one message:
 
 ```
 sctpoutlier 2
@@ -79,8 +83,7 @@ version of an implementation. If the header of a specification names a version w
 (`affected`), `build` prints whether it has found the same one.
 
 `cargo outlier check --all` checks that the code in `generated/testcode/` is exactly what
-belongs to the specifications. `cargo outlier gist <test>` copies the files of a test to
-`generated/gist/`, ready to be published. It does not upload anything.
+belongs to the specifications.
 
 A specification for an older version of the language is converted automatically, without
 changing the file. `cargo outlier unify <file>` overwrites the file with the converted and

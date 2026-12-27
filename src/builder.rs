@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Writes the generated code to disk, builds the two programs of a test and collects the
-//! files for a gist. The calls of the compilers and of cargo are the same as without this
-//! program, and every call is printed.
+//! Writes the generated code to disk and builds the two programs of a test. The calls of
+//! the compilers and of cargo are the same as without this program, and every call is
+//! printed.
 
 use std::env;
 use std::ffi::OsString;
@@ -21,6 +21,7 @@ use crate::spec::{Addresses, DSL_VERSION, Stack, Version};
 const TESTSPECS: &str = "testspecs";
 const SPEC_SUFFIX: &str = ".ospec.txt";
 const GENERATED: &str = "generated";
+const CASES: &str = "https://github.com/lotodore/sctpoutlier-cases";
 /// What `tools/build-cppdcsctp.sh` creates.
 const CPPDCSCTP_LIB: &str = "lib/libcppdcsctp.a";
 
@@ -39,19 +40,19 @@ pub struct Test {
     loaded: LoadedSpec,
     spec_file: PathBuf,
     pub stack: Stack,
-    /// Contains `testcode`, `crosscheck`, `testbin`, `testlog` and `gist`.
+    /// Contains `testcode`, `crosscheck`, `testbin` and `testlog`.
     root: PathBuf,
 }
 
 impl Test {
     /// Loads a test from `testspecs`, by default for the stack it was made for.
     pub fn load(name: &str, stack: Option<Stack>) -> Result<Self> {
-        Self::load_file(&spec_file(name), stack, Path::new(GENERATED))
+        Self::load_file(&spec_file(name)?, stack, Path::new(GENERATED))
     }
 
     /// Loads a test for every stack it can run with.
     pub fn load_variants(name: &str) -> Result<Vec<Self>> {
-        let stacks = supported_stacks(&spec_file(name))?;
+        let stacks = supported_stacks(&spec_file(name)?)?;
         let variants = stacks.into_iter().map(|s| Self::load(name, Some(s)));
         variants.collect()
     }
@@ -144,8 +145,18 @@ impl Test {
     }
 }
 
-fn spec_file(name: &str) -> PathBuf {
-    Path::new(TESTSPECS).join(format!("{name}{SPEC_SUFFIX}"))
+/// The specifications in the current directory (an empty path) or in another one.
+fn testspecs_in(dir: &Path) -> Result<PathBuf> {
+    let testspecs = dir.join(TESTSPECS);
+    ensure!(
+        testspecs.is_dir(),
+        "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {CASES}"
+    );
+    Ok(testspecs)
+}
+
+fn spec_file(name: &str) -> Result<PathBuf> {
+    Ok(testspecs_in(Path::new(""))?.join(format!("{name}{SPEC_SUFFIX}")))
 }
 
 /// The stacks a test can run with.
@@ -157,11 +168,11 @@ pub fn supported_stacks(spec_file: &Path) -> Result<Vec<Stack>> {
 
 /// The names of all tests in `testspecs`.
 pub fn all_tests() -> Result<Vec<String>> {
-    tests_in(Path::new(TESTSPECS))
+    tests_in(&testspecs_in(Path::new(""))?)
 }
 
 pub fn all_spec_files() -> Result<Vec<PathBuf>> {
-    spec_files(Path::new(TESTSPECS))
+    spec_files(&testspecs_in(Path::new(""))?)
 }
 
 fn tests_in(dir: &Path) -> Result<Vec<String>> {
@@ -185,20 +196,24 @@ pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Checks that `testcode` contains every test exactly once, for the stack in its header,
-/// and that it is what the generator creates. This also finds the code of a test that was
-/// renamed or removed.
+/// and that it is what the generator creates, in plain text. This also finds the code of a
+/// test that was renamed or removed.
 pub fn check_all(dir: &Path) -> Result<()> {
     let root = dir.join(GENERATED);
     let mut expected = Vec::new();
-    for file in spec_files(&dir.join(TESTSPECS))? {
+    for file in spec_files(&testspecs_in(dir)?)? {
         let test = Test::load_file(&file, None, &root)?;
-        let changed = changed_files(&test.code(), &test.expected_files())?;
+        let files = test.expected_files();
+        let changed = changed_files(&test.code(), &files)?;
         ensure!(
             changed.is_empty(),
             "{} is not what `cargo outlier generate {}` creates",
             changed[0].display(),
             test.arguments()
         );
+        for file in &files {
+            check_plain_text(&file.content).with_context(|| file.name.to_owned())?;
+        }
         println!("ok       {}  id \"{}\"", file.display(), test.loaded.id());
         test.loaded.print_conversion(&file);
         expected.push(test.code());
@@ -413,53 +428,6 @@ fn changed_files(code: &Path, expected: &[File]) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(changed)
-}
-
-/// Collects the files that are published for a test, and nothing else. They are
-/// not uploaded.
-pub fn gist(test: &Test) -> Result<()> {
-    if let Some(version) = test.loaded.converted_from {
-        // The hash in the code would not be the one of the published file.
-        let file = test.spec_file.display();
-        bail!(
-            "{file} still has version {version} of the language, `cargo outlier unify {file}` converts it to {DSL_VERSION}"
-        );
-    }
-    test.print_id();
-    let expected = test.expected_files();
-    let changed = changed_files(&test.code(), &expected)?;
-    ensure!(
-        changed.is_empty(),
-        "{} is not what `cargo outlier generate {}` creates",
-        changed[0].display(),
-        test.arguments()
-    );
-    let mut files = vec![(
-        format!("{}{SPEC_SUFFIX}", test.name()),
-        test.loaded.text.clone(),
-    )];
-    files.extend(expected.into_iter().map(|f| (f.name.to_owned(), f.content)));
-    files.sort();
-    for (file, content) in &files {
-        check_plain_text(content).with_context(|| file.clone())?;
-    }
-
-    let gist = test.dir("gist").join(test.name());
-    fs::create_dir_all(&gist).with_context(|| format!("cannot create {}", gist.display()))?;
-    for (file, _) in &files {
-        remove_if_present(&gist.join(file))?;
-    }
-    if let Some(entry) = fs::read_dir(&gist)?.next() {
-        bail!(
-            "{} does not belong to the gist, please remove it",
-            entry?.path().display()
-        );
-    }
-    for (file, content) in &files {
-        write(&gist.join(file), content)?;
-    }
-    println!("done     {}, nothing has been uploaded", gist.display());
-    Ok(())
 }
 
 /// Makes sure that everything in a file is visible to its readers.
@@ -714,6 +682,8 @@ mod tests {
         let file = specs.join("deferred_reset.ospec.txt");
         fs::copy(SPEC, &file).unwrap();
         let test = Test::load_file(&file, None, &dir.join(GENERATED)).unwrap();
+        let error = check_all(&specs).unwrap_err().to_string();
+        assert!(error.contains(CASES), "{error}");
         assert!(check_all(&dir).is_err());
         generate(&test).unwrap();
         check_all(&dir).unwrap();
@@ -742,8 +712,6 @@ mod tests {
         assert_eq!(old.loaded.converted_from, Some(1));
         generate(&old).unwrap();
         check_all(&dir).unwrap();
-        let error = gist(&old).unwrap_err().to_string();
-        assert!(error.contains("still has version 1"), "{error}");
 
         let before = fs::read_to_string(&file).unwrap();
         unify(&file, true).unwrap();
@@ -757,7 +725,6 @@ mod tests {
         assert_eq!(new.loaded.converted_from, None);
         assert_eq!(new.loaded.id(), old.loaded.id());
         check_all(&dir).unwrap();
-        gist(&new).unwrap();
         unify(&file, false).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), after);
 
