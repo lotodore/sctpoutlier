@@ -99,6 +99,22 @@ one bug, and it must not change the meaning of existing specifications.
    [sctpoutlier-cases](https://github.com/lotodore/sctpoutlier-cases). It shows whether the
    code of the existing tests has changed. If this is intended, run `generate --all` there.
 
+## A new version of the language
+
+The version changes only if an existing specification would become invalid or get a
+different meaning. The parser only knows the current version, so every new version needs a
+converter from the previous one:
+
+1. Set a tag such as `v2` on the last commit with the old version.
+2. Increase `DSL_VERSION` in `src/spec.rs`. sctpoutlier does not compile again until
+   `CONVERTERS` in `src/converter.rs` has one more entry.
+3. Add the converter as `src/converter/v2_to_v3.rs`. It changes lines of text and uses neither
+   the parser nor its helper functions, so that it still works when they change. It does not
+   guess: anything it cannot convert with the same meaning is an error with a line number.
+4. Copy the specifications of the old version to `testdata/v2/` and the expected results
+   to `testdata/v2/converted/`. These files never change, even if there are newer versions.
+5. Convert `selftests/` and `testdata/` with `cargo run -- unify <file>...`.
+
 ## Self tests
 
 The specifications in `selftests/` use the same language. The directory is the expected

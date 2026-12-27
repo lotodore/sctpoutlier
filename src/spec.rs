@@ -21,6 +21,8 @@ use nom::multi::separated_list1;
 use nom::sequence::{delimited, pair, preceded, separated_pair, terminated};
 use nom::{IResult, Parser};
 
+use crate::converter::{Line, lines};
+
 pub const DSL_VERSION: u32 = 2;
 
 /// Names become identifiers and message texts. The limit keeps lines short.
@@ -112,7 +114,7 @@ impl Addresses {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Spec {
     pub name: String,
     pub title: String,
@@ -170,7 +172,7 @@ pub type Paragraphs = Vec<String>;
 
 /// Statements that belong together, because no empty line or comment separates
 /// them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Step {
     /// The comment directly above the statements.
     pub explanation: Paragraphs,
@@ -186,6 +188,14 @@ pub struct Statement {
     /// Whether packets are logged during this statement.
     pub log: bool,
     pub action: Action,
+}
+
+/// Two statements are the same if they have the same meaning. The spaces in `source` do
+/// not matter.
+impl PartialEq for Statement {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.comment, self.log, &self.action) == (&other.comment, other.log, &other.action)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,7 +437,7 @@ impl Action {
 /// One element of a line: a plain word or a comparison such as `sid=1`. The
 /// operator may be surrounded by spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Item<'a> {
+pub enum Item<'a> {
     Word(&'a str),
     Field {
         key: &'a str,
@@ -462,7 +472,7 @@ fn item(input: &str) -> IResult<&str, Item<'_>> {
 }
 
 /// Parses one line into its items and its comment. Both may be missing.
-fn line(input: &str) -> IResult<&str, (Vec<Item<'_>>, Option<&str>)> {
+pub fn line(input: &str) -> IResult<&str, (Vec<Item<'_>>, Option<&str>)> {
     all_consuming(pair(
         terminated(
             preceded(
@@ -480,7 +490,7 @@ fn line(input: &str) -> IResult<&str, (Vec<Item<'_>>, Option<&str>)> {
 }
 
 /// Parses a line of the header: a keyword and the rest of the line as text.
-fn header<'a>(keyword: &str, input: &'a str) -> Option<&'a str> {
+pub fn header<'a>(keyword: &str, input: &'a str) -> Option<&'a str> {
     let mut header = separated_pair(tag::<_, _, nom::error::Error<&str>>(keyword), space1, rest);
     let (_, (_, text)) = header.parse(input).ok()?;
     Some(text.trim())
@@ -488,15 +498,24 @@ fn header<'a>(keyword: &str, input: &'a str) -> Option<&'a str> {
 
 impl Spec {
     pub fn parse(text: &str) -> Result<Self> {
-        check_characters(text)?;
-        let mut lines = text.lines().enumerate().peekable();
+        Self::parse_lines(&lines(text))
+    }
+
+    /// Error messages contain the number that belongs to a line, not its position.
+    pub fn parse_lines(lines: &[Line]) -> Result<Self> {
+        check_characters(lines)?;
+        let mut lines = lines.iter().peekable();
         let mut next_header = |keyword: &str| {
-            let (_, line) = lines.next_if(|(_, line)| header(keyword, line).is_some())?;
-            header(keyword, line)
+            let line = lines.next_if(|line| header(keyword, &line.text).is_some())?;
+            header(keyword, &line.text)
         };
 
         let version = next_header("sctpoutlier")
             .with_context(|| format!("line 1: expected `sctpoutlier {DSL_VERSION}`"))?;
+        ensure!(
+            !version.parse::<u32>().is_ok_and(|v| v > DSL_VERSION),
+            "DSL version {version} is not supported, only up to {DSL_VERSION}. It needs a newer sctpoutlier"
+        );
         ensure!(
             version.parse() == Ok(DSL_VERSION),
             "DSL version {version} is not supported, expected {DSL_VERSION}"
@@ -522,8 +541,7 @@ impl Spec {
         let mut step = Step::default();
         let mut comment = Vec::new();
         let mut state = State::default();
-        for (index, raw) in lines {
-            let number = index + 1;
+        for Line { number, text: raw } in lines {
             let Ok((_, (items, trailing))) = line(raw) else {
                 bail!("line {number}: syntax error in `{}`", raw.trim());
             };
@@ -548,7 +566,7 @@ impl Spec {
             }
             let source = match trailing {
                 Some(text) => &raw[..raw.len() - text.len() - 1],
-                None => raw,
+                None => raw.as_str(),
             };
             let (action, log) = state
                 .statement(&items)
@@ -606,15 +624,14 @@ impl Spec {
 
 /// The text is copied into comments of the generated code. It must neither end
 /// them nor contain anything invisible.
-fn check_characters(text: &str) -> Result<()> {
-    for (index, line) in text.lines().enumerate() {
-        let number = index + 1;
+pub fn check_characters(lines: &[Line]) -> Result<()> {
+    for Line { number, text } in lines {
         ensure!(
-            !line.contains("*/") && !line.contains("/*"),
+            !text.contains("*/") && !text.contains("/*"),
             "line {number}: `/*` and `*/` are not allowed"
         );
         ensure!(
-            line.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+            text.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
             "line {number}: only printable ASCII characters and spaces are allowed"
         );
     }
@@ -2568,11 +2585,11 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_and_unsafe_text() {
-        for version in ["1", "3", "2.0"] {
+        for (version, expected) in [("1", "expected 2"), ("3", "newer"), ("2.0", "expected 2")] {
             let other =
                 format!("{HEADER}{SETUP}").replace("outlier 2", &format!("outlier {version}"));
             let error = format!("{:#}", Spec::parse(&other).unwrap_err());
-            assert!(error.contains("is not supported, expected 2"));
+            assert!(error.contains("is not supported") && error.contains(expected));
         }
         assert!(Spec::parse("test demo\n").is_err());
         assert!(error("# */ int x;").contains("not allowed"));

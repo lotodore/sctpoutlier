@@ -1,0 +1,25 @@
+sctpoutlier 2
+test    expired
+title   A message is not retransmitted after its lifetime
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The first transmission of a message is lost.
+# When it is time to send it again, its lifetime is over, and every correct SCTP
+# implementation abandons it. The next thing the testobject sends without being
+# asked is a HEARTBEAT. The condition is fulfilled and the result is always
+# REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init ext=forward_tsn streams=1
+connect diagtool
+
+drop    diagtool  sctp.data of=limited
+sync    ready
+send    testobj   sctp.message sid=0 max_lifetime=sctp.rto/4 as limited
+wait    diagtool  sctp.data of=limited
+
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=limited   # its lifetime was over

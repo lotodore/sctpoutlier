@@ -1,0 +1,38 @@
+sctpoutlier 1
+test    paths
+title   Statements for two paths
+testobj usrsctp
+
+# For the unit tests of the generator. The test makes no sense as a whole.
+
+setup   testobj   role=server
+setup   testobj   sctp.addrs=2
+setup   testobj   sctp.heartbeat=1s
+setup   diagtool  sctp.init streams=2 addrs=2 ext=forward_tsn
+connect diagtool
+
+send    diagtool  sctp.data sid=0 as first path=1
+send    diagtool  sctp.data sid=1 as abcdefghijklmnopqrst path=2
+hold    diagtool  sctp.data sid=0 as held
+stop    diagtool  path=1
+release diagtool  held path=2
+sync    path_failed
+send    testobj   sctp.message sid=0 as answer
+wait    diagtool  sctp.data of=answer rtx>=1
+wait    diagtool  sctp.data of=answer path=2
+resume  diagtool  path=1
+send    testobj   sctp.message sid=0 as abcdefghijklmnopqrs2
+sync    handed_over
+check   diagtool  no sctp.data of=abcdefghijklmnopqrs2 before sctp.heartbeat              # the message was not sent on any path
+send    testobj   sctp.message sid=0 as other
+sync    other_handed_over
+check   diagtool  no sctp.data of=other before sctp.heartbeat path=2                      # the message was not sent
+wait    diagtool  sctp.data of=abcdefghijklmnopqrs2
+check   diagtool  no sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat          # the message was not retransmitted on any path
+check   diagtool  no sctp.data rtx of=answer before sctp.heartbeat path=1                 # the message was not retransmitted
+check   diagtool  sctp.data rtx of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1      # the message was retransmitted
+check   diagtool  sctp.data rtx>=2 of=answer before sctp.heartbeat                        # the message was retransmitted twice on any path
+wait    diagtool  sctp.data of=abcdefghijklmnopqrs2 rtx>=1
+check   diagtool  sctp.data rtx>=2 of=abcdefghijklmnopqrs2 before sctp.heartbeat path=1   # the message was retransmitted twice
+
+close   diagtool  sctp.shutdown

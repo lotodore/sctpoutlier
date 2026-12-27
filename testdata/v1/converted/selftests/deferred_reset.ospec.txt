@@ -1,0 +1,32 @@
+sctpoutlier 2
+test    deferred_reset
+title   A stream reset is performed, a second one is deferred
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. An SCTP implementation performs a stream
+# reset if it has received everything before, and defers it otherwise. Both
+# conditions are fulfilled and the result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.enable_stream_reset=on
+
+setup   diagtool  sctp.init ext=reconfig streams=2
+connect diagtool
+
+# Nothing is missing.
+send    diagtool  sctp.data sid=0 as complete
+wait    diagtool  sctp.sack cum_tsn>=complete.tsn
+send    diagtool  sctp.reconfig out_reset sids=0 last_tsn=complete.tsn as reset1
+wait    diagtool  sctp.reconfig_resp req=reset1.seq
+
+# "lost" is missing.
+hold    diagtool  sctp.data sid=1 as lost
+send    diagtool  sctp.data sid=1 as last
+send    diagtool  sctp.reconfig out_reset sids=1 last_tsn=last.tsn as reset2
+wait    diagtool  sctp.reconfig_resp req=reset2.seq
+
+release diagtool  lost
+wait    diagtool  sctp.sack cum_tsn>=last.tsn
+
+check   diagtool  sctp.reconfig_resp req=reset1.seq result=performed     # nothing was missing
+check   diagtool  sctp.reconfig_resp req=reset2.seq result=in_progress   # a message was missing

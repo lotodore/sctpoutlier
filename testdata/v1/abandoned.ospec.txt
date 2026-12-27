@@ -1,0 +1,24 @@
+sctpoutlier 1
+test    abandoned
+title   The statements about lost and abandoned messages, with names as long as possible
+testobj dcsctp
+
+# Only for the tests of the generator, like everything.ospec.txt. These statements
+# cannot be combined with some of the others.
+
+setup   testobj   role=server
+
+setup   diagtool  sctp.init ext=forward_tsn streams=1
+connect diagtool
+
+drop    diagtool  sctp.data of=dropped_message_0001,unreliable_message01
+
+send    testobj   sctp.message sid=0 as dropped_message_0001
+send    testobj   sctp.message sid=0 max_rtx=0 as unreliable_message01
+
+# As soon as a message has been abandoned, the next one is sent.
+wait    testobj   sctp.send_failed
+send    testobj   sctp.message sid=0 as substitute_message01
+
+check   diagtool  sctp.forward_tsn of=unreliable_message01 ssn!=unreliable_message01.ssn   # the sequence number was not reported
+check   testobj   crash before sctp.data of=substitute_message01                           # the testobject has crashed

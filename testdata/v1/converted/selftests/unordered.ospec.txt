@@ -1,0 +1,28 @@
+sctpoutlier 2
+test    unordered
+title   An unordered message does not wait for an ordered one
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. An unordered message has no sequence number
+# (SSN). It is delivered although an older message on the same stream is missing, and it
+# does not count for the numbers of the ordered messages. If the diagtool sent it as an
+# ordered one, the run would end with an error.
+
+setup   testobj   role=server
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+# The second message arrives first. An ordered one would have to wait for the other.
+hold    diagtool  sctp.data sid=0 as first
+send    diagtool  sctp.data sid=0 unordered=on as unordered
+release diagtool  first
+wait    testobj   sctp.message of=unordered
+wait    testobj   sctp.message of=first
+
+# The ordered messages have the numbers 0 and 1, as if there were no other one.
+send    diagtool  sctp.data sid=0 as second
+observe testobj   until=sctp.ended
+check   testobj   no sctp.message of=second   # the ordered message after the unordered one is missing
+
+close   diagtool  sctp.shutdown

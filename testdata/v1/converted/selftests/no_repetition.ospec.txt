@@ -1,0 +1,21 @@
+sctpoutlier 2
+test    no_repetition
+title   An acknowledged message is not retransmitted
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The message is acknowledged immediately, so
+# the next thing the testobject sends is a HEARTBEAT. The condition is fulfilled
+# and the result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+send    testobj   sctp.message sid=0 as once
+wait    diagtool  sctp.data of=once
+
+observe diagtool  until=sctp.heartbeat
+check   diagtool  no sctp.data rtx of=once   # there is no reason to send it again

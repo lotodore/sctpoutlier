@@ -1,0 +1,21 @@
+sctpoutlier 1
+test    repetitions
+title   An unacknowledged message is retransmitted again and again
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The diagtool does not acknowledge the
+# message, and every correct SCTP implementation sends it again after each timeout.
+# The condition is fulfilled and the result is always REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=20ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+stop    diagtool  sctp.sack
+send    testobj   sctp.message sid=0 as repeated
+wait    diagtool  sctp.data of=repeated rtx>=1
+
+check   diagtool  sctp.data rtx>=2 of=repeated before sctp.heartbeat   # the message was sent again twice

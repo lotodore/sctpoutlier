@@ -4,6 +4,8 @@
 //! builds and runs them.
 
 mod builder;
+mod converter;
+mod formatter;
 mod generator;
 mod runner;
 mod selftest;
@@ -20,7 +22,7 @@ use lexopt::prelude::*;
 use sha2::{Digest, Sha256};
 
 use builder::Test;
-use spec::{Spec, Stack};
+use spec::{DSL_VERSION, Spec, Stack};
 
 const USAGE: &str = "\
 Usage: cargo outlier <command>
@@ -29,6 +31,10 @@ Usage: cargo outlier <command>
   check <file.ospec.txt>...     check a specification and print its hash
   check --all                   check all specifications in testspecs/, and that the code
                                 in generated/testcode/ is exactly what belongs to them
+  unify <file.ospec.txt>...     convert a specification to the current version of the
+                                language, format it and overwrite the file
+  unify --all                   the same for all specifications in testspecs/
+        --dry-run               only print the result
   generate <test>... | --all    generate the code of a test
   build <test>... | --all       build diagtool and testobject of a test, and generate
                                 the code if there is none yet
@@ -66,14 +72,26 @@ const LANGUAGE: &str = include_str!("../LANGUAGE.md");
 
 struct LoadedSpec {
     spec: Spec,
+    /// The text of the file. After a conversion, it is what `unify` would save.
+    text: String,
     sha256: String,
+    /// The version of the language in the file, if it is not the current one.
+    converted_from: Option<u32>,
 }
 
 impl LoadedSpec {
     fn load(path: &Path) -> Result<Self> {
         let text =
             fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let spec = Spec::parse(&text).with_context(|| path.display().to_string())?;
+        let converted_from = converter::old_version(&text);
+        let (spec, text) = match converted_from {
+            None => Spec::parse(&text).map(|spec| (spec, text)),
+            Some(version) => converter::convert(&text, version).and_then(|lines| {
+                formatter::format(&lines)
+                    .with_context(|| format!("converted from version {version} to {DSL_VERSION}"))
+            }),
+        }
+        .with_context(|| path.display().to_string())?;
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         ensure!(
             file == format!("{}.ospec.txt", spec.name),
@@ -85,12 +103,26 @@ impl LoadedSpec {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        Ok(Self { spec, sha256 })
+        Ok(Self {
+            spec,
+            text,
+            sha256,
+            converted_from,
+        })
     }
 
     /// Connects the generated code with the exact text of the specification.
     fn id(&self) -> String {
         format!("{} {}", self.spec.name, &self.sha256[..HASH_DIGITS])
+    }
+
+    fn print_conversion(&self, path: &Path) {
+        if let Some(version) = self.converted_from {
+            println!(
+                "note     {} has been converted from version {version} to {DSL_VERSION}, `cargo outlier unify` saves this",
+                path.display()
+            );
+        }
     }
 }
 
@@ -150,13 +182,29 @@ fn execute() -> Result<ExitCode> {
         Some("check") => {
             ensure!(!names.is_empty(), "check needs a file\n\n{USAGE}");
             for name in &names {
-                let LoadedSpec { spec, sha256 } = LoadedSpec::load(Path::new(name))?;
+                let path = Path::new(name);
+                let loaded = LoadedSpec::load(path)?;
                 println!(
                     "ok       {name}  test {}, {} statements",
-                    spec.name,
-                    spec.statements().count()
+                    loaded.spec.name,
+                    loaded.spec.statements().count()
                 );
-                println!("sha256   {sha256}");
+                loaded.print_conversion(path);
+                let of = match loaded.converted_from {
+                    Some(_) => " (of the converted text)",
+                    None => "",
+                };
+                println!("sha256   {}{of}", loaded.sha256);
+            }
+        }
+        Some("unify") => {
+            let files = match all {
+                true => builder::all_spec_files()?,
+                false => names.iter().map(PathBuf::from).collect(),
+            };
+            ensure!(!files.is_empty(), "unify needs a file\n\n{USAGE}");
+            for file in &files {
+                builder::unify(file, options.dry_run)?;
             }
         }
         Some(command @ ("generate" | "build")) => {

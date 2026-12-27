@@ -1,0 +1,26 @@
+sctpoutlier 1
+test    skipped_ssn
+title   The sequence number of an abandoned message is reported
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The implementation abandons a message and
+# reports its sequence number (SSN) in a FORWARD-TSN. Every correct SCTP
+# implementation does this. The condition is not fulfilled and the result is
+# always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.nodelay=on
+
+setup   diagtool  sctp.init ext=forward_tsn streams=2
+connect diagtool
+
+drop    diagtool  sctp.data of=unreliable
+sync    ready
+
+# Stream 1 and the sequence number 2, so that neither of them is 0. The number is
+# small, otherwise the bug of dcsctp_pr187 would occur.
+send    testobj   sctp.message sid=1 count=2 as earlier
+send    testobj   sctp.message sid=1 max_rtx=0 as unreliable
+send    testobj   sctp.message sid=1 count=3 as later
+
+check   diagtool  sctp.forward_tsn of=unreliable ssn!=unreliable.ssn   # the reported sequence number is wrong

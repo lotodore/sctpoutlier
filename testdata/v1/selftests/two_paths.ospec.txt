@@ -1,0 +1,32 @@
+sctpoutlier 1
+test    two_paths
+title   A message takes the second path when the first one fails
+testobj usrsctp
+
+# Self test of sctpoutlier, not a bug. The first path uses IPv4 and the second one
+# IPv6, because every computer has these two addresses. A message is sent on the
+# second path after the first one has failed. The condition is never fulfilled and
+# the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.addrs=ipv4,ipv6
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1 addrs=ipv4,ipv6
+connect diagtool
+
+# Both paths work.
+send    diagtool  sctp.data sid=0 as first
+send    diagtool  sctp.data sid=0 as second path=2
+wait    diagtool  sctp.sack cum_tsn>=second.tsn
+send    testobj   sctp.message sid=0 as direct
+wait    diagtool  sctp.data of=direct path=1
+
+# The first path fails.
+stop    diagtool  path=1
+sync    path_failed
+send    testobj   sctp.message sid=0 as moved
+sync    handed_over
+
+check   diagtool  no sctp.data of=moved before sctp.heartbeat path=2   # the message was not sent on the second path

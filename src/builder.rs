@@ -13,8 +13,10 @@ use std::process::Command;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::LoadedSpec;
+use crate::converter::lines;
+use crate::formatter::format as format_spec;
 use crate::generator::{File, generate as generate_files, locked_dcsctp_release};
-use crate::spec::{Addresses, Stack, Version};
+use crate::spec::{Addresses, DSL_VERSION, Stack, Version};
 
 const TESTSPECS: &str = "testspecs";
 const SPEC_SUFFIX: &str = ".ospec.txt";
@@ -130,6 +132,7 @@ impl Test {
     fn print_id(&self) {
         let (file, id) = (self.spec_file.display(), self.loaded.id());
         println!("spec     {file}  id \"{id}\"");
+        self.loaded.print_conversion(&self.spec_file);
     }
 
     /// Prints whether the bug can be expected in the version that was found. Both answers
@@ -155,6 +158,10 @@ pub fn supported_stacks(spec_file: &Path) -> Result<Vec<Stack>> {
 /// The names of all tests in `testspecs`.
 pub fn all_tests() -> Result<Vec<String>> {
     tests_in(Path::new(TESTSPECS))
+}
+
+pub fn all_spec_files() -> Result<Vec<PathBuf>> {
+    spec_files(Path::new(TESTSPECS))
 }
 
 fn tests_in(dir: &Path) -> Result<Vec<String>> {
@@ -193,6 +200,7 @@ pub fn check_all(dir: &Path) -> Result<()> {
             test.arguments()
         );
         println!("ok       {}  id \"{}\"", file.display(), test.loaded.id());
+        test.loaded.print_conversion(&file);
         expected.push(test.code());
     }
     for stack in Stack::ALL {
@@ -208,6 +216,41 @@ pub fn check_all(dir: &Path) -> Result<()> {
                 code.display()
             );
         }
+    }
+    Ok(())
+}
+
+/// Converts a specification to the current version if necessary, and formats it. The code
+/// of the test is not generated again.
+pub fn unify(file: &Path, dry_run: bool) -> Result<()> {
+    let loaded = LoadedSpec::load(file)?;
+    let (_, text) =
+        format_spec(&lines(&loaded.text)).with_context(|| file.display().to_string())?;
+    if dry_run {
+        // Only the specification itself goes to the standard output.
+        eprintln!("spec     {}", file.display());
+        print!("{text}");
+        return Ok(());
+    }
+    if loaded.converted_from.is_none() && text == loaded.text {
+        println!("ok       {}", file.display());
+        return Ok(());
+    }
+    write(file, &text)?;
+    if let Some(version) = loaded.converted_from {
+        println!("done     converted from version {version} to {DSL_VERSION}");
+    }
+
+    let Some(dir) = file.parent().filter(|dir| dir.ends_with(TESTSPECS)) else {
+        return Ok(());
+    };
+    let test = Test::load_file(file, None, &dir.with_file_name(GENERATED))?;
+    let changed = changed_files(&test.code(), &test.expected_files());
+    if test.code().is_dir() && !changed.is_ok_and(|files| files.is_empty()) {
+        println!(
+            "note     the code has to be generated again: `cargo outlier generate {}`",
+            test.arguments()
+        );
     }
     Ok(())
 }
@@ -362,6 +405,13 @@ fn changed_files(code: &Path, expected: &[File]) -> Result<Vec<PathBuf>> {
 /// Collects the files that are published for a test, and nothing else. They are
 /// not uploaded.
 pub fn gist(test: &Test) -> Result<()> {
+    if let Some(version) = test.loaded.converted_from {
+        // The hash in the code would not be the one of the published file.
+        let file = test.spec_file.display();
+        bail!(
+            "{file} still has version {version} of the language, `cargo outlier unify {file}` converts it to {DSL_VERSION}"
+        );
+    }
     test.print_id();
     let expected = test.expected_files();
     let changed = changed_files(&test.code(), &expected)?;
@@ -371,10 +421,9 @@ pub fn gist(test: &Test) -> Result<()> {
         changed[0].display(),
         test.arguments()
     );
-    let spec = &test.spec_file;
     let mut files = vec![(
         format!("{}{SPEC_SUFFIX}", test.name()),
-        fs::read_to_string(spec).with_context(|| format!("cannot read {}", spec.display()))?,
+        test.loaded.text.clone(),
     )];
     files.extend(expected.into_iter().map(|f| (f.name.to_owned(), f.content)));
     files.sort();
@@ -664,6 +713,43 @@ mod tests {
         fs::write(test.code().join("diagtool.rs"), "").unwrap();
         let error = check_all(&dir).unwrap_err().to_string();
         assert!(error.contains("diagtool.rs is not what"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unify_saves_what_is_used_without_it() {
+        let dir = temp_dir("unify");
+        let specs = dir.join(TESTSPECS);
+        fs::create_dir_all(&specs).unwrap();
+        let file = specs.join("delivery.ospec.txt");
+        fs::copy("testdata/v1/selftests/delivery.ospec.txt", &file).unwrap();
+        let root = dir.join(GENERATED);
+        let old = Test::load_file(&file, None, &root).unwrap();
+        assert_eq!(old.loaded.converted_from, Some(1));
+        generate(&old).unwrap();
+        check_all(&dir).unwrap();
+        let error = gist(&old).unwrap_err().to_string();
+        assert!(error.contains("still has version 1"), "{error}");
+
+        let before = fs::read_to_string(&file).unwrap();
+        unify(&file, true).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        unify(&file, false).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        assert_eq!(after, old.loaded.text);
+
+        // The code still belongs to the specification.
+        let new = Test::load_file(&file, None, &root).unwrap();
+        assert_eq!(new.loaded.converted_from, None);
+        assert_eq!(new.loaded.id(), old.loaded.id());
+        check_all(&dir).unwrap();
+        gist(&new).unwrap();
+        unify(&file, false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), after);
+
+        fs::write(&file, after.replace('\n', "  \r\n")).unwrap();
+        unify(&file, false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), after);
         fs::remove_dir_all(&dir).unwrap();
     }
 

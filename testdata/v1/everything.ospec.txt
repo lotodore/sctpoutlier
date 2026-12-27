@@ -1,0 +1,66 @@
+sctpoutlier 1
+test    everything
+title   Almost every statement of the language, with names as long as possible
+testobj dcsctp
+
+# Only for the tests of the generator. It shows no bug, and there is no point in
+# running it. The remaining statements are in abandoned.ospec.txt.
+
+setup   testobj   role=server
+setup   testobj   sctp.enable_stream_reset=on
+setup   testobj   sctp.rto=1500ms
+setup   testobj   sctp.heartbeat=2*sctp.rto
+setup   testobj   sctp.nodelay=on
+setup   testobj   sctp.sndbuf=4096
+
+setup   diagtool  sctp.init ext=reconfig,forward_tsn streams=8
+connect diagtool
+
+# Data and stream resets.
+hold    diagtool  sctp.data sid=1 as held_back_message_01
+send    diagtool  sctp.data sid=1 as last_message_of_test
+send    diagtool  sctp.data sid=1 unordered=on as unordered_message_01
+release diagtool  held_back_message_01
+wait    diagtool  sctp.sack cum_tsn>=last_message_of_test.tsn
+send    diagtool  sctp.reconfig out_reset sids=1,2,3,4 last_tsn=last_message_of_test.tsn as reset_of_all_streams
+wait    diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq
+send    diagtool  sctp.reconfig out_reset sids=1 last_tsn=last_message_of_test.tsn as reset_of_one_stream1
+wait    diagtool  sctp.reconfig_resp req=reset_of_one_stream1.seq result=in_progress
+send    diagtool  sctp.reconfig out_reset sids=1 last_tsn=last_message_of_test.tsn as unused_reset
+
+# All ways to acknowledge.
+stop    diagtool  sctp.sack log=off
+flood   testobj   sctp.message sid=0 as endless_messages_001 until=flood_ends
+wait    diagtool  sctp.data of=endless_messages_001 rtx>=12 log=off
+sync    flood_ends
+resume  diagtool  sctp.sack
+delay   diagtool  sctp.sack by=2s
+delay   diagtool  sctp.sack by=sctp.rto/2
+delay   diagtool  sctp.sack until=rtx
+wait    testobj   sctp.dry
+send    testobj   sctp.message sid=0 count=3 as several_messages_001
+send    testobj   sctp.message sid=0 count=3 each=sctp.dry as several_messages_002
+send    testobj   sctp.message sid=0 as single_message_00001
+send    testobj   sctp.message sid=0 max_rtx=65535 as unreliable_message01
+send    testobj   sctp.message sid=0 count=3 max_rtx=65535 as unreliable_message02
+send    testobj   sctp.message sid=0 max_lifetime=sctp.rto/2 as expiring_message_001
+send    testobj   sctp.message sid=0 count=3 max_lifetime=1500ms as expiring_message_002
+wait    diagtool  sctp.data of=single_message_00001
+wait    diagtool  sctp.data of=several_messages_001
+
+# Everything that can be checked, except for what has to be last: the status
+# and a crash.
+sync    everything_sent
+check   diagtool  no sctp.data of=several_messages_002 before sctp.heartbeat                       # the message was not sent
+check   diagtool  no sctp.data rtx of=single_message_00001 before sctp.heartbeat                   # the message was not retransmitted
+check   diagtool  sctp.data rtx of=single_message_00001 before sctp.heartbeat                      # the message was retransmitted
+wait    diagtool  sctp.data of=single_message_00001 rtx>=1
+check   diagtool  sctp.data rtx>=2 of=single_message_00001 before sctp.heartbeat                   # the message was retransmitted twice
+check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=performed                 # the reset was performed
+check   diagtool  sctp.reconfig_resp req=reset_of_all_streams.seq result=in_progress               # the reset was deferred
+wait    testobj   sctp.message of=held_back_message_01
+wait    testobj   sctp.message of=last_message_of_test or sctp.ended
+check   testobj   no sctp.message of=last_message_of_test                                          # the message was not delivered
+
+close   diagtool  sctp.shutdown
+wait    diagtool  sctp.abort

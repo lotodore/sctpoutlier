@@ -1,0 +1,23 @@
+sctpoutlier 2
+test    one_repetition
+title   A lost message is retransmitted once
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The first transmission of a message is lost,
+# the second one arrives. No correct SCTP implementation sends it a third time. The
+# condition is not fulfilled and the result is always NOT REPRODUCED.
+
+setup   testobj   role=server
+setup   testobj   sctp.rto=100ms
+setup   testobj   sctp.heartbeat=5*sctp.rto
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+drop    diagtool  sctp.data of=lost
+sync    ready
+send    testobj   sctp.message sid=0 as lost
+wait    diagtool  sctp.data of=lost rtx>=1
+
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx>=2 of=lost   # the message was sent again twice

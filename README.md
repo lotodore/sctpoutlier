@@ -82,6 +82,10 @@ version of an implementation. If the header of a specification names a version w
 belongs to the specifications. `cargo outlier gist <test>` copies the files of a test to
 `generated/gist/`, ready to be published. It does not upload anything.
 
+A specification for an older version of the language is converted automatically, without
+changing the file. `cargo outlier unify <file>` overwrites the file with the converted and
+formatted specification. If it already has the current version, it is only formatted.
+
 ## Use cppdcsctp
 
 There is no package of the C++ version of dcsctp, so it has to be built first. The script
