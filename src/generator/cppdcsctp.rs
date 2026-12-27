@@ -135,6 +135,14 @@ fn testobject_code(action: &Action, parts: &mut CppParts) -> Vec<String> {
                 .map(|o| format!("options.{o} = SEND_BUFFER_SIZE;"))
                 .into();
         }
+        Action::SetReceiveBuffer(size) => {
+            let name = "RECEIVE_BUFFER_SIZE".to_owned();
+            let meaning = "Size of the receive buffer in bytes.";
+            parts
+                .constants
+                .push(("size_t", name, cpp_size(*size), meaning));
+            "options.max_receiver_window_buffer_size = RECEIVE_BUFFER_SIZE;".to_owned()
+        }
         Action::Send {
             name,
             sid,

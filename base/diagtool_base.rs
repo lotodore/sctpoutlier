@@ -80,6 +80,11 @@ const WHOLE_MESSAGE: u8 = 3;
 /// Flag of a DATA chunk whose message does not wait for others. Its SSN has no meaning.
 const UNORDERED: u8 = 4;
 
+//# if filled_up
+/// Fills up the text of a message to the size the test needs. No name contains it.
+const FILLER: char = '.';
+
+//# end
 /// Result of a test that ran to its end.
 pub enum Outcome {
 //# if checks
@@ -175,6 +180,11 @@ impl Chunk {
         self.kind == DATA && self.text_from(12) == text
     }
 
+    /// Returns the text of a DATA chunk.
+    pub fn message_text(&self) -> String {
+        self.text_from(12)
+    }
+
     /// Returns everything after the given offset as text.
     fn text_from(&self, offset: usize) -> String {
         let bytes = self.value.get(offset..).unwrap_or(&[]);
@@ -187,16 +197,37 @@ impl Chunk {
 //# if sends_unordered
             DATA if self.flags & UNORDERED != 0 => {
                 let [sid, _] = self.sid_and_ssn();
+//# if filled_up
+                let (tsn, text) = (self.tsn(), text_and_length(&self.message_text()));
+                format!("DATA tsn={tsn} sid={sid} unordered {text}")
+//# else
                 let (tsn, text) = (self.tsn(), self.text_from(12));
                 format!("DATA tsn={tsn} sid={sid} unordered \"{text}\"")
+//# end
             }
 //# end
             DATA => {
                 let [sid, ssn] = self.sid_and_ssn();
+//# if filled_up
+                let (tsn, text) = (self.tsn(), text_and_length(&self.message_text()));
+                format!("DATA tsn={tsn} sid={sid} ssn={ssn} {text}")
+//# else
                 let (tsn, text) = (self.tsn(), self.text_from(12));
                 format!("DATA tsn={tsn} sid={sid} ssn={ssn} \"{text}\"")
+//# end
             }
             INIT => "INIT".into(),
+//# if window_in_log
+            // The free space in the receive buffer is the second field of both.
+            INIT_ACK => format!("INIT-ACK a_rwnd={}", self.u32_at(4)),
+            SACK => {
+                let text = format!("SACK cum_tsn={} a_rwnd={}", self.tsn(), self.u32_at(4));
+                match self.text_of_gaps() {
+                    gaps if gaps.is_empty() => text,
+                    gaps => format!("{text} received after a gap={gaps}"),
+                }
+            }
+//# else
             INIT_ACK => "INIT-ACK".into(),
 //# if gaps_in_log
             SACK => match self.text_of_gaps() {
@@ -205,6 +236,7 @@ impl Chunk {
             },
 //# else
             SACK => format!("SACK cum_tsn={}", self.tsn()),
+//# end
 //# end
             HEARTBEAT => "HEARTBEAT".into(),
             HEARTBEAT_ACK => "HEARTBEAT-ACK".into(),
@@ -1000,9 +1032,14 @@ impl Diagtool {
         text: &str,
         is_decided: impl Fn(&Diagtool) -> bool,
     ) -> Result<(), String> {
+//# if filled_up
+        let what = format!("delivery of {}", text_and_length(text));
+        self.observe_until(&what, |d| is_decided(d) || d.was_delivered(text))
+//# else
         self.observe_until(&format!("delivery of \"{text}\""), |d| {
             is_decided(d) || d.was_delivered(text)
         })
+//# end
     }
 
     /// Observes the testobject until its association has ended, so that nothing can be
@@ -1287,9 +1324,33 @@ fn receive_reports(control: TcpStream, events: &Sender<Event>) {
     let _ = events.send(Event::TestobjectGone);
 }
 
+//# if filled_up
+/// Returns how the testobject reports that its application received a message. The
+/// space at the end belongs to it, otherwise a longer message could begin like this.
+fn delivery_report(text: &str) -> String {
+    format!("received {} ", text_and_length(text))
+}
+//# else
 /// Returns how the testobject reports that its application received a message.
 fn delivery_report(text: &str) -> String {
     format!("received \"{text}\"")
+}
+//# end
+
+/// Creates the text of a message with the given length in bytes. It starts with the
+/// name, so that the message can be recognized.
+pub fn filled_up(name: &str, length: usize) -> String {
+    let mut text = name.to_owned();
+    while text.len() < length {
+        text.push(FILLER);
+    }
+    text
+}
+
+/// Describes a text by its beginning and its length, without what only fills it up.
+fn text_and_length(text: &str) -> String {
+    let beginning = text.trim_end_matches(FILLER);
+    format!("\"{beginning}\" length={}", text.len())
 }
 
 /// Turns an error of the standard library into text.

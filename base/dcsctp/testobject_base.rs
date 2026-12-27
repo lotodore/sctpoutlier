@@ -150,10 +150,21 @@ impl Testobject {
 
     /// Reports the messages that have arrived so far. dcsctp does not provide their
     /// sequence numbers (SSN).
+//# if filled_up
+    ///
+    /// The dots at the end of a text only fill up the message to the size the test needs.
+    /// The report contains the whole length instead.
+//# end
     fn report_received_messages(&mut self) {
         while let Some(message) = self.messages.pop_front() {
             let text = String::from_utf8_lossy(&message.payload);
+//# if filled_up
+            let (text, length) = (text.trim_end_matches('.'), message.payload.len());
+            let sid = message.stream_id;
+            self.report(&format!("received \"{text}\" length={length} sid={sid}"));
+//# else
             self.report(&format!("received \"{text}\" sid={}", message.stream_id));
+//# end
         }
     }
 

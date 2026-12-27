@@ -72,8 +72,8 @@ check   testobj   no sctp.message of=old     # what this condition means
   specification. If the file already has the current version, it is only formatted. What
   cannot be converted with the same meaning is an error.
 - **Values.** `as old` names a message or a stream reset. The name is also the text
-  that is sent. `old.tsn` is the TSN of the message, `reset1.seq` the request
-  number of the stream reset.
+  that is sent, unless `size` makes it longer. `old.tsn` is the TSN of the message,
+  `reset1.seq` the request number of the stream reset.
 - **Times.** A number with a unit (`20ms`, `1s`), or derived from the retransmission
   timeout (`5*sctp.rto`, `sctp.rto/2`), which has to be set above. A test should
   need only one number, and the rest should follow from it.
@@ -94,11 +94,12 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup testobj sctp.heartbeat=<time>` | send a HEARTBEAT after this time without sending anything else |
 | `setup testobj sctp.nodelay=on` | no Nagle algorithm. dcsctp has none |
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
+| `setup testobj sctp.rcvbuf=5K` | size of the receive buffer, written in the same way, at least 1500 bytes. Without it, the default of the implementation |
 | `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
 | `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets) and `forward_tsn` (abandoned messages). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
-| `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] as <name> [path=<n>]` | send a message, see below |
-| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] as <name>` | assign the TSN of a message, but do not send it yet |
+| `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
+| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet |
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
 | `send diagtool sctp.reconfig out_reset sids=<n>,… last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
 | `stop diagtool sctp.sack` | do not acknowledge anything from now on |
@@ -277,6 +278,33 @@ SSN 0, and again after a reset of the stream.
 - `ssn=` sets the number of this message, the next ones continue from there.
 - `unordered=on` sends an unordered message. The receiver delivers it without waiting for
   others of the stream. It has a TSN, but no SSN, and does not count for the next ones.
+
+**Size of a message.** `size` is the length of the text in bytes. The text starts with the
+name and is filled up with dots, so `of=<name>` still finds the message. `size` cannot be
+less than the length of the name and is at most 1400, so that the message fits into one packet.
+
+- In a test with `size`, the packet log shows `"fill1" length=1000` instead of the dots, and
+  the testobject reports the length as well. A message with another length does not count as
+  received.
+- With `size` or `sctp.rcvbuf`, the packet log also shows the free space in the receive buffer
+  that the testobject announces (`a_rwnd`).
+
+**A full receive buffer.** Messages stay in the buffer as long as an earlier one on their stream
+is missing:
+
+```
+setup   testobj   sctp.rcvbuf=5K
+hold    diagtool  sctp.data sid=0 as lost
+send    diagtool  sctp.data sid=0 size=1400 as fill1
+```
+
+- The implementations count differently. dcsctp and cppdcsctp only use 90 % of the buffer.
+  usrsctp also counts its own administrative data, about 250 bytes for each message, and
+  announces at least 4096 bytes, even if `sctp.rcvbuf` is smaller.
+- The diagtool ignores the announced space and sends everything. What the implementation does
+  not accept is lost, because the diagtool never retransmits.
+- When the buffer is full, dcsctp 0.1.18 also discards the message that is missing. A test in
+  which it still has to arrive must leave some space.
 
 **Lost and abandoned messages.** `max_rtx` and `max_lifetime` need `ext=forward_tsn`. A
 message can only have one of them.

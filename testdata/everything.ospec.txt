@@ -12,14 +12,15 @@ setup   testobj   sctp.rto=1500ms
 setup   testobj   sctp.heartbeat=2*sctp.rto
 setup   testobj   sctp.nodelay=on
 setup   testobj   sctp.sndbuf=4096
+setup   testobj   sctp.rcvbuf=5K
 
 setup   diagtool  sctp.init ext=reconfig,forward_tsn streams=8
 connect diagtool
 
 # Data and stream resets.
-hold    diagtool  sctp.data sid=1 as held_back_message_01
+hold    diagtool  sctp.data sid=1 size=1400 as held_back_message_01
 send    diagtool  sctp.data sid=1 as last_message_of_test
-send    diagtool  sctp.data sid=1 unordered=on as unordered_message_01
+send    diagtool  sctp.data sid=1 unordered=on size=1400 as unordered_message_01
 release diagtool  held_back_message_01
 send    diagtool  sctp.data sid=2 as additional_message_1
 wait    diagtool  sctp.sack cum_tsn>=last_message_of_test.tsn

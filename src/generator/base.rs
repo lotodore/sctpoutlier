@@ -43,6 +43,8 @@ fn applies(case: &str, spec: &Spec) -> bool {
         ),
         // DATA from the diagtool
         "sends_data" => any(|a| matches!(a, SendData { .. })),
+        "filled_up" => any(|a| matches!(a, SendData { size: Some(_), .. })),
+        "window_in_log" => applies("filled_up") || any(|a| matches!(a, SetReceiveBuffer(_))),
         "sends_unordered" => any(|a| matches!(a, SendData { ssn: None, .. })),
         "sends_reset" => any(|a| matches!(a, ResetStreams { .. })),
         // DATA from the testobject
@@ -52,7 +54,10 @@ fn applies(case: &str, spec: &Spec) -> bool {
         // Packets on different paths can overtake each other.
         "gaps" => applies("receives_data") && (applies("drop") || applies("paths")),
         "gaps_in_log" => {
-            applies("gaps") || applies("paths") || any(|a| matches!(a, SendData { hold: true, .. }))
+            applies("gaps")
+                || applies("paths")
+                || applies("window_in_log")
+                || any(|a| matches!(a, SendData { hold: true, .. }))
         }
         "receives_data_in_order" => applies("receives_data") && !applies("gaps"),
         // SACKs of the diagtool

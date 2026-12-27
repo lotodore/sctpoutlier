@@ -244,6 +244,14 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
             parts.variables.push("int send_buffer = SEND_BUFFER_SIZE;");
             set_option("SOL_SOCKET", "SO_SNDBUF", "send_buffer")
         }
+        Action::SetReceiveBuffer(size) => {
+            let name = "RECEIVE_BUFFER_SIZE".to_owned();
+            parts.constants.push((name, c_size(*size), "in bytes"));
+            parts
+                .variables
+                .push("int receive_buffer = RECEIVE_BUFFER_SIZE;");
+            set_option("SOL_SOCKET", "SO_RCVBUF", "receive_buffer")
+        }
         Action::WaitAbandoned => {
             parts.in_callback = true;
             parts.variables.push(

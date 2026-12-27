@@ -160,11 +160,22 @@ void Testobject::report_messages() {
 
 // Reports the messages that have arrived so far. dcsctp does not provide their
 // sequence numbers (SSN).
+//# if filled_up
+//
+// The dots at the end of a text only fill up the message to the size the test needs.
+// The report contains the whole length instead.
+//# end
 void Testobject::report_received_messages() {
   while (!messages_.empty()) {
     const dcsctp::DcSctpMessage& message = messages_.front();
     const std::string text(message.payload().begin(), message.payload().end());
+//# if filled_up
+    const std::string beginning = text.substr(0, text.find_last_not_of('.') + 1);
+    report("received \"" + beginning + "\" length=" + std::to_string(text.size()) +
+        " sid=" + std::to_string(*message.stream_id()));
+//# else
     report("received \"" + text + "\" sid=" + std::to_string(*message.stream_id()));
+//# end
     messages_.pop_front();
   }
 }

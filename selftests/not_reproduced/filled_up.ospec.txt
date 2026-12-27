@@ -1,0 +1,31 @@
+sctpoutlier 2
+test    filled_up
+title   Messages with a given size arrive completely
+testobj dcsctp
+
+# Self test of sctpoutlier, not a bug. The text of a message is filled up to the given
+# size. All of them fit into the receive buffer and into one packet each. If one arrived
+# with another length, the diagtool would not recognize it.
+
+setup   testobj   role=server
+setup   testobj   sctp.rcvbuf=64K
+
+setup   diagtool  sctp.init streams=1
+connect diagtool
+
+# The messages wait in the receive buffer, because the first one is missing. The largest
+# possible one is among them, and one that is not filled up.
+hold    diagtool  sctp.data sid=0 size=1400 as lost
+send    diagtool  sctp.data sid=0 size=1400 as largest
+send    diagtool  sctp.data sid=0 size=1000 as smaller
+send    diagtool  sctp.data sid=0 as only_name
+send    diagtool  sctp.data sid=0 size=1000 unordered=on as unordered
+wait    testobj   sctp.message of=unordered
+release diagtool  lost
+wait    testobj   sctp.message of=lost
+wait    testobj   sctp.message of=largest
+wait    testobj   sctp.message of=only_name
+observe testobj   until=sctp.ended
+check   testobj   no sctp.message of=smaller   # the message is missing or has another length
+
+close   diagtool  sctp.shutdown

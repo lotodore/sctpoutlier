@@ -49,8 +49,12 @@ pub fn files(spec: &Spec, id: &str) -> Vec<(&'static str, String)> {
 fn testobject(spec: &Spec, id: &str) -> String {
     let mut parts = Parts {
         changed_options: spec.statements().any(|s| {
-            use Action::{SetHeartbeat, SetRto, SetSendBuffer};
-            matches!(s.action, SetRto(_) | SetHeartbeat(_) | SetSendBuffer(_))
+            use Action::{SetHeartbeat, SetReceiveBuffer, SetRto, SetSendBuffer};
+            let action = &s.action;
+            matches!(
+                action,
+                SetRto(_) | SetHeartbeat(_) | SetSendBuffer(_) | SetReceiveBuffer(_)
+            )
         }),
         ..Parts::default()
     };
@@ -157,6 +161,14 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
             return options
                 .map(|o| format!("options.{o} = SEND_BUFFER_SIZE;"))
                 .into();
+        }
+        Action::SetReceiveBuffer(size) => {
+            let name = "RECEIVE_BUFFER_SIZE".to_owned();
+            let meaning = "Size of the receive buffer in bytes.";
+            parts
+                .constants
+                .push((name, "usize", rust_size(*size), meaning));
+            "options.max_receiver_window_buffer_size = RECEIVE_BUFFER_SIZE;".to_owned()
         }
         Action::Send {
             name,

@@ -195,6 +195,8 @@ struct RustParts {
     used: BTreeSet<String>,
     /// Messages of the testobject whose TSN is known.
     known_tsns: BTreeSet<String>,
+    /// Messages of the diagtool with `size`, whose text is longer than their name.
+    filled_up: BTreeSet<String>,
     /// Variables and meanings of the conditions.
     conditions: Vec<(String, String)>,
     performed: bool,
@@ -419,12 +421,21 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             name,
             sid,
             ssn,
+            size,
             hold,
             path,
         } => {
+            let text = match size {
+                Some(size) => {
+                    parts.imports.insert("filled_up");
+                    parts.filled_up.insert(name.clone());
+                    format!("&filled_up(\"{name}\", {size})")
+                }
+                None => format!("\"{name}\""),
+            };
             let call = match ssn {
-                Some(ssn) => format!("diagtool.data({sid}, {ssn}, \"{name}\");"),
-                None => format!("diagtool.unordered_data({sid}, \"{name}\");"),
+                Some(ssn) => format!("diagtool.data({sid}, {ssn}, {text});"),
+                None => format!("diagtool.unordered_data({sid}, {text});"),
             };
             let mut code = assign(name, &call);
             if !hold {
@@ -521,7 +532,9 @@ fn diagtool_code(action: &Action, init: Init, parts: &mut RustParts) -> Vec<Stri
             code.push(format!("diagtool.wait_forward_tsn({name}_tsn)?;"));
             return code;
         }
-        Action::WaitDelivery(name) => format!("diagtool.wait_delivery(\"{name}\")?;"),
+        Action::WaitDelivery(name) => {
+            format!("diagtool.wait_delivery({})?;", sent_text(name, parts))
+        }
         Action::Sync(name) => format!("diagtool.sync(\"{name}\")?;"),
         action if action.is_check() => return check_code(action, parts),
         _ => return Vec::new(),
@@ -533,6 +546,14 @@ fn send(name: &str, path: usize) -> String {
     match path {
         1 => format!("diagtool.send(&[&{name}])?;"),
         _ => format!("diagtool.send_on({path}, &[&{name}])?;"),
+    }
+}
+
+/// The text of a message of the diagtool, as an argument.
+fn sent_text(name: &str, parts: &RustParts) -> String {
+    match parts.filled_up.contains(name) {
+        true => format!("&{name}.message_text()"),
+        false => format!("\"{name}\""),
     }
 }
 
@@ -549,10 +570,12 @@ fn observe<'a>(
             format!("observe_until_second_heartbeat({path}, ")
         }
         Observation::Message(name) => format!("observe_until_message(\"{name}\", "),
-        Observation::Delivery(name) => format!("observe_until_delivery(\"{name}\", "),
+        Observation::Delivery(name) => {
+            format!("observe_until_delivery({}, ", sent_text(name, parts))
+        }
         Observation::End => "observe_until_end(".to_owned(),
     };
-    let events = checks.filter_map(observed_event);
+    let events = checks.filter_map(|check| observed_event(check, parts));
     let events: Vec<_> = events.map(|event| format!("d.{event}")).collect();
     let line = format!("diagtool.{call}|d| {})?;", events.join(" && "));
     // Wrapped like rustfmt does it.
@@ -583,9 +606,9 @@ fn observe<'a>(
 
 /// The event a condition looks for, or is the absence of, as a call of the diagtool.
 /// `None` if the condition does not depend on an observation.
-fn observed_event(action: &Action) -> Option<String> {
+fn observed_event(action: &Action, parts: &RustParts) -> Option<String> {
     Some(match action {
-        Action::CheckNotDelivered(name) => format!("was_delivered(\"{name}\")"),
+        Action::CheckNotDelivered(name) => format!("was_delivered({})", sent_text(name, parts)),
         Action::CheckNotSent(name) => format!("was_sent(\"{name}\")"),
         Action::CheckNotRetransmitted(name) => format!("was_retransmitted({name}_tsn, 1)"),
         Action::CheckRetransmitted { name, times } => {
@@ -613,10 +636,16 @@ fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
             format!("!diagtool.was_skipped_with_its_ssn({name}_tsn);")
         }
         Action::CheckRetransmitted { .. } | Action::CheckCrash => {
-            format!("diagtool.{};", observed_event(action).unwrap_or_default())
+            format!(
+                "diagtool.{};",
+                observed_event(action, parts).unwrap_or_default()
+            )
         }
         // All others are true if something has not happened.
-        _ => format!("!diagtool.{};", observed_event(action).unwrap_or_default()),
+        _ => format!(
+            "!diagtool.{};",
+            observed_event(action, parts).unwrap_or_default()
+        ),
     };
     before.extend(assign(&condition_name(action), &value));
     before

@@ -34,7 +34,11 @@
 
 /* Buffer sizes in bytes. */
 #define MAX_PACKET_SIZE 65536     /* larger than any UDP packet (65507) */
+//# if filled_up
+#define MAX_MESSAGE_SIZE 2048     /* every message fits into one packet of 1500 bytes */
+//# else
 #define MAX_MESSAGE_SIZE 1024     /* the tests only send short texts */
+//# end
 #define MAX_NOTIFICATION_SIZE 1024
 #define MAX_LINE_SIZE 100         /* one line from the diagtool */
 
@@ -298,7 +302,25 @@ static ssize_t receive_message(struct socket *assoc, char *text, size_t size, st
 	return length;
 }
 
+//# if filled_up
+/*
+ * Returns the length of a text without the dots at its end. They only fill up the
+ * message to the size the test needs.
+ */
+static int length_without_dots(const char *text, ssize_t length)
+{
+	while (length > 0 && text[length - 1] == '.')
+		length--;
+	return (int)length;
+}
+
+/*
+ * Reports every message the application receives until the association ends, with its
+ * whole length.
+ */
+//# else
 /* Reports every message the application receives until the association ends. */
+//# end
 void report_messages(struct socket *assoc)
 {
 	char text[MAX_MESSAGE_SIZE];
@@ -306,7 +328,11 @@ void report_messages(struct socket *assoc)
 	ssize_t length;
 
 	while ((length = receive_message(assoc, text, sizeof text, &info)) > 0)
+//# if filled_up
+		fprintf(to_diagtool, "received \"%.*s\" length=%zd sid=%u ssn=%u\n", length_without_dots(text, length), text, length, info.rcv_sid, info.rcv_ssn);
+//# else
 		fprintf(to_diagtool, "received \"%.*s\" sid=%u ssn=%u\n", (int)length, text, info.rcv_sid, info.rcv_ssn);
+//# end
 	fprintf(to_diagtool, "association ended\n");
 }
 

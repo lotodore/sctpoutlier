@@ -29,7 +29,12 @@ pub const DSL_VERSION: u32 = 2;
 const MAX_NAME_LENGTH: usize = 20;
 /// More streams in one reset would not fit into one line of the generated code.
 const MAX_RESET_STREAMS: usize = 4;
-/// The same applies to messages that are dropped.
+/// Largest text of a message in bytes. With all headers, also those of IPv6, the packet
+/// is then not longer than the usual 1500 bytes.
+const MAX_MESSAGE_SIZE: u16 = 1400;
+/// Every SCTP receiver has to accept this many bytes, see RFC 9260.
+const MIN_RECEIVE_BUFFER: u64 = 1500;
+/// The limit for the streams also applies to messages that are dropped.
 const MAX_DROPPED_MESSAGES: usize = 2;
 /// How long the diagtool waits for each thing a test needs. The generated code contains
 /// the same value as `TIMEOUT`.
@@ -210,6 +215,7 @@ pub enum Action {
     SetHeartbeat(Time),
     DisableNagle,
     SetSendBuffer(Size),
+    SetReceiveBuffer(Size),
     SetAddresses(Addresses),
     // setup diagtool
     SetInit {
@@ -224,6 +230,8 @@ pub enum Action {
         sid: u16,
         /// `None` if the message is unordered.
         ssn: Option<u16>,
+        /// Length of the text in bytes. `None` if the text is just the name.
+        size: Option<u16>,
         hold: bool,
         /// Paths are counted from 1.
         path: usize,
@@ -369,6 +377,12 @@ pub struct Size {
     pub kilo: usize,
 }
 
+impl Size {
+    fn bytes(self) -> u64 {
+        u64::from(self.number) << (10 * self.kilo)
+    }
+}
+
 impl Action {
     pub fn is_setup(&self) -> bool {
         matches!(
@@ -379,6 +393,7 @@ impl Action {
                 | Self::SetHeartbeat(_)
                 | Self::DisableNagle
                 | Self::SetSendBuffer(_)
+                | Self::SetReceiveBuffer(_)
                 | Self::SetAddresses(_)
                 | Self::SetInit { .. }
         )
@@ -998,6 +1013,14 @@ impl State {
             }
             "sctp.heartbeat" => Action::SetHeartbeat(self.time(key, value)?),
             "sctp.sndbuf" => Action::SetSendBuffer(size(key, value)?),
+            "sctp.rcvbuf" => {
+                let size = size(key, value)?;
+                ensure!(
+                    size.bytes() >= MIN_RECEIVE_BUFFER,
+                    "`{key}` must be at least {MIN_RECEIVE_BUFFER} bytes, which every SCTP receiver has to support"
+                );
+                Action::SetReceiveBuffer(size)
+            }
             "sctp.addrs" => {
                 self.testobject_addresses = Addresses::parse(key, value)?;
                 Action::SetAddresses(self.testobject_addresses)
@@ -1122,6 +1145,10 @@ impl State {
                 if let Some(ssn) = ssn {
                     self.next_ssn.insert(sid, ssn.wrapping_add(1));
                 }
+                let size = match args.optional("size")? {
+                    Some(value) => Some(message_size(value, &name)?),
+                    None => None,
+                };
                 let hold = verb == "hold";
                 // A held message gets its path when it is released.
                 let path = if hold {
@@ -1137,6 +1164,7 @@ impl State {
                     name,
                     sid,
                     ssn,
+                    size,
                     hold,
                     path,
                 }
@@ -1870,6 +1898,21 @@ fn duration(key: &str, value: &str) -> Result<Duration> {
         .with_context(|| format!("`{key}` must be a duration such as `10ms` or `1s`"))
 }
 
+/// The length of a message whose text starts with its name.
+fn message_size(value: &str, name: &str) -> Result<u16> {
+    let size = number("size", value)?;
+    ensure!(
+        usize::from(size) >= name.len(),
+        "`size` must be at least {}, because the text starts with `{name}`",
+        name.len()
+    );
+    ensure!(
+        size <= MAX_MESSAGE_SIZE,
+        "`size` can be at most {MAX_MESSAGE_SIZE}, because the message has to fit into one packet"
+    );
+    Ok(size)
+}
+
 fn size(key: &str, value: &str) -> Result<Size> {
     let (digits, kilo) = match value.strip_suffix('K') {
         Some(digits) => (digits, 1),
@@ -1981,7 +2024,7 @@ mod tests {
         );
         assert!(
             error("\nsend diagtool sctp.data sid=1 sdi=1 as a")
-                .contains("line 12: `sctp.data` has no field `sdi`, only `log`, `sid`, `ssn`, `unordered`, `path`")
+                .contains("line 12: `sctp.data` has no field `sdi`, only `log`, `sid`, `ssn`, `unordered`, `size`, `path`")
         );
         assert!(error("send diagtool sctp.data sid=").contains("line 11: syntax error"));
         assert!(error("send diagtool sctp.data as a").contains("`sctp.data` needs `sid=…`"));
@@ -2205,6 +2248,50 @@ mod tests {
         assert_eq!(bytes("2M"), Some((2, 2)));
         assert_eq!(bytes("2048M"), None);
         assert_eq!(bytes("big"), None);
+    }
+
+    #[test]
+    fn checks_the_size_of_the_receive_buffer() {
+        let setup = |value| {
+            let line = format!("setup testobj role=server\nsetup testobj sctp.rcvbuf={value}\n");
+            let rest = "setup diagtool sctp.init streams=1\nconnect diagtool\n";
+            Spec::parse(&format!("{HEADER}{line}{rest}"))
+        };
+        setup("1500").unwrap();
+        setup("5K").unwrap();
+        for value in ["1499", "1K", "0"] {
+            let error = format!("{:#}", setup(value).unwrap_err());
+            assert!(error.contains("line 7: `sctp.rcvbuf` must be at least 1500 bytes"));
+        }
+    }
+
+    #[test]
+    fn checks_the_size_of_a_message() {
+        let spec = parse(
+            "hold diagtool sctp.data sid=1 as lost\n\
+             send diagtool sctp.data sid=1 size=1400 as largest\n\
+             send diagtool sctp.data sid=1 unordered=on size=8 as smallest\n\
+             release diagtool lost\n",
+        )
+        .unwrap();
+        let sizes: Vec<_> = spec
+            .statements()
+            .filter_map(|s| match s.action {
+                Action::SendData { size, .. } => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, [None, Some(1400), Some(8)]);
+
+        let size = |size| {
+            error(&format!(
+                "send diagtool sctp.data sid=1 size={size} as fill"
+            ))
+        };
+        assert!(size("3").contains("must be at least 4, because the text starts with `fill`"));
+        assert!(size("1401").contains("can be at most 1400"));
+        assert!(size("1K").contains("`size` must be a number"));
+        assert!(size("70000").contains("`size` must be a number"));
     }
 
     #[test]
