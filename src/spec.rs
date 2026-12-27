@@ -123,6 +123,7 @@ impl Addresses {
 pub struct Spec {
     pub name: String,
     pub title: String,
+    pub authors: Option<String>,
     pub link: Option<String>,
     /// A version of `stack` with the bug.
     affected: Option<Version>,
@@ -548,6 +549,8 @@ impl Spec {
         );
         let title = next_header("title").context("line 3: expected `title <text>`")?;
         ensure!(!title.is_empty(), "the title is empty");
+        let authors = next_header("authors");
+        ensure!(authors != Some(""), "`authors` is empty");
         let link = next_header("link");
         let affected = next_header("affected");
         let stack = next_header("testobj").context(
@@ -612,6 +615,7 @@ impl Spec {
         let spec = Self {
             name: name.to_owned(),
             title: title.to_owned(),
+            authors: authors.map(str::to_owned),
             link: link.map(str::to_owned),
             affected,
             stack,
@@ -2128,6 +2132,21 @@ mod tests {
         assert!(unknown.contains("unknown implementation `lksctp`"));
         let missing = error(HEADER.replace("testobj dcsctp\n", ""));
         assert!(missing.contains("must end with `testobj usrsctp`"));
+    }
+
+    #[test]
+    fn knows_the_authors() {
+        let parse = |authors: &str| {
+            let header = HEADER.replace("testobj", &format!("{authors}testobj"));
+            Spec::parse(&format!("{header}{SETUP}"))
+        };
+        assert_eq!(parse("").unwrap().authors, None);
+        let spec = parse("authors Jane Doe and Claude Opus 5.6\n").unwrap();
+        assert_eq!(
+            spec.authors.as_deref(),
+            Some("Jane Doe and Claude Opus 5.6")
+        );
+        assert!(parse("authors \n").is_err());
     }
 
     #[test]

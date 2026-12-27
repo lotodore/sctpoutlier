@@ -152,10 +152,9 @@ client, and there are no loss models yet. The programs are tested on macOS and L
 IPv6 and several paths only on macOS. They also compile and link for FreeBSD, but have
 never been run there.
 
-## Origin
+## Authors
 
-These programs were written by an AI, Claude by Anthropic,
-following a concept that Lothar May worked out together with Claude.
+Lothar May and Claude Opus 5.6
 
 ## License
 

@@ -8,10 +8,11 @@ use anyhow::{Result, ensure};
 use crate::converter::Line;
 use crate::spec::{Item, Spec, header, line};
 
-const HEADER_KEYWORDS: [&str; 6] = [
+const HEADER_KEYWORDS: [&str; 7] = [
     "sctpoutlier",
     "test",
     "title",
+    "authors",
     "link",
     "affected",
     "testobj",
@@ -116,6 +117,7 @@ mod tests {
         let text = "sctpoutlier   2\n\
                     test  demo\n\
                     title A  title  \n\
+                    authors  Jane Doe\n\
                     affected 0.1.18\n\
                     testobj dcsctp\n\n\n\
                     #  What the test shows. \n\n\
@@ -131,6 +133,7 @@ mod tests {
 sctpoutlier 2
 test     demo
 title    A  title
+authors  Jane Doe
 affected 0.1.18
 testobj  dcsctp
 

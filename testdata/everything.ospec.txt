@@ -1,6 +1,7 @@
 sctpoutlier 2
 test    everything
 title   Almost every statement of the language, with names as long as possible
+authors Lothar May and Claude Opus 5.6
 testobj dcsctp
 
 # Only for the tests of the generator. It shows no bug, and there is no point in

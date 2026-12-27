@@ -1,7 +1,8 @@
 <!--
 Template for the README.md of every generated test.
 
-{title}, {link}, {description}  from the test specification
+{title}, {authors}, {link}, {description}
+                                from the test specification
 {test}                          name of the test
 {stack}                         implementation in the testobject, usrsctp, dcsctp or
                                 cppdcsctp
@@ -11,6 +12,7 @@ Template for the README.md of every generated test.
 
 Text between "if" and "end" only appears if one of the listed cases applies:
 
+authors            the specification names its authors
 link               the specification contains a link
 affected           the specification names a version with the bug, not for a cross-check
 cross-check        the implementation is not the one the test was made for
@@ -208,9 +210,10 @@ to reproduce, so the last line is `RESULT: NOT REPRODUCED` (exit code 1) if
 everything has worked. Otherwise, it is `RESULT: ERROR, <reason>` (exit code 2).
 <!-- end -->
 
-## Origin
+<!-- if authors -->
+## Authors
 
-These programs were written by an AI, Claude by Anthropic,
-following a concept that Lothar May worked out together with Claude.
+{authors}
 
+<!-- end -->
 License: MIT OR Apache-2.0

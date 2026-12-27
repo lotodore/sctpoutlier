@@ -147,10 +147,13 @@ pub fn run_once(test: &Test) -> Result<(Outcome, String)> {
         .context("the diagtool has no output")?;
     let mut stdout = BufReader::new(stdout);
     let mut log = String::new();
-    stdout.read_line(&mut log)?;
-    if !log.starts_with(DIAGTOOL_IS_READY) {
-        stdout.read_to_string(&mut log)?;
-        return Ok((Outcome::Error, log));
+    let mut line = String::new();
+    while !line.starts_with(DIAGTOOL_IS_READY) {
+        line.clear();
+        if stdout.read_line(&mut line)? == 0 {
+            return Ok((Outcome::Error, log));
+        }
+        log.push_str(&line);
     }
 
     let mut testobject = Process::start(&mut Command::new(test.program("testobject")))?;

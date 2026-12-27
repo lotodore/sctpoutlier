@@ -33,6 +33,8 @@ const RUST_CODE_WIDTH: usize = 100;
 /// Width of the arguments of a call, if there are several of them.
 const RUST_ARGUMENTS_WIDTH: usize = 60;
 
+const COPYRIGHT_HOLDER: &str = "Lothar May";
+
 /// How the generated files explain where they come from.
 const SPEC_HINT: &str = "Generated from a test specification. Its lines are quoted with \"SPEC:\", \
                          the text below explains them.";
@@ -208,6 +210,26 @@ struct RustParts {
     shut_down: bool,
 }
 
+/// The first line that the diagtool prints. The copyright is the one of sctpoutlier, a
+/// test by somebody else does not change it.
+fn copyright(spec: &Spec) -> String {
+    let copyright = format!("sctpoutlier, Copyright (c) 2026 {COPYRIGHT_HOLDER}");
+    let Some(authors) = &spec.authors else {
+        return copyright;
+    };
+    let others = authors.strip_prefix(COPYRIGHT_HOLDER);
+    match others.and_then(|others| others.strip_prefix(" and ")) {
+        Some(others) => format!("{copyright}, written with {others}"),
+        None if others == Some("") => copyright,
+        None => format!("{copyright}, test by {authors}"),
+    }
+}
+
+/// A Rust format string that prints exactly this text.
+fn format_string(text: &str) -> String {
+    format!("{text:?}").replace('{', "{{").replace('}', "}}")
+}
+
 fn diagtool(spec: &Spec, stack: Stack, id: &str) -> String {
     let mut parts = RustParts::default();
     parts.imports.extend(["Diagtool", "Outcome"]);
@@ -258,12 +280,13 @@ fn diagtool(spec: &Spec, stack: Stack, id: &str) -> String {
              const SHUTDOWN_COMPLETE: u8 = 14;\n",
         );
     }
-    text.push_str(
+    text.push_str(&format!(
         "\n/// Runs the test below and prints its result.\n\
-         fn main() -> ExitCode {\n    diagtool_base::run(TEST_ID, test)\n}\n\n\
+         fn main() -> ExitCode {{\n    println!({});\n    diagtool_base::run(TEST_ID, test)\n}}\n\n\
          /// The test, step by step.\n\
-         fn test(diagtool: &mut Diagtool) -> Result<Outcome, String> {\n",
-    );
+         fn test(diagtool: &mut Diagtool) -> Result<Outcome, String> {{\n",
+        format_string(&copyright(spec))
+    ));
     for block in &blocks {
         let lines = comment(&block.quotes, &block.explanation, LINE_WIDTH - 7);
         text.push_str(&prefixed("    //", &lines));
@@ -870,6 +893,24 @@ mod tests {
         let spec = Spec::parse(text).unwrap();
         let mut files = generate(&spec, stack, "test 01234567").into_iter();
         files.find(|file| file.name == name).unwrap().content
+    }
+
+    #[test]
+    fn the_first_line_names_the_authors() {
+        let line = |authors: &str| {
+            let mut spec = Spec::parse(ABANDONED).unwrap();
+            spec.authors = (!authors.is_empty()).then(|| authors.to_owned());
+            copyright(&spec)
+        };
+        let copyright = "sctpoutlier, Copyright (c) 2026 Lothar May";
+        assert_eq!(line(""), copyright);
+        assert_eq!(line("Lothar May"), copyright);
+        let expected = format!("{copyright}, written with Claude Opus 5.6");
+        assert_eq!(line("Lothar May and Claude Opus 5.6"), expected);
+        for authors in ["Jane Doe and Claude Opus 5.6", "Lothar Mayer"] {
+            assert_eq!(line(authors), format!("{copyright}, test by {authors}"));
+        }
+        assert_eq!(format_string(r#"a "b" {c} \"#), r#""a \"b\" {{c}} \\""#);
     }
 
     /// Every specification there is, for every stack it can run with.

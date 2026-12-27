@@ -9,6 +9,7 @@ one of them, `cargo outlier language` prints this text.
 sctpoutlier 2
 test    usrsctp_issue760
 title   usrsctp delivers messages from before a stream reset after it
+authors Lothar May and Claude Opus 5.6
 link    https://github.com/sctplab/usrsctp/issues/760
 testobj usrsctp
 
@@ -53,6 +54,10 @@ check   testobj   no sctp.message of=old     # what this condition means
   about this implementation. The generator nevertheless creates the code for all
   implementations. The README and the heads of the code files say that the other ones are
   only a cross-check. What is said about dcsctp below applies to both versions of it.
+- **Authors.** `authors`, directly below `title`, is optional and names who wrote the
+  specification, also an AI and its model: `authors <name> and <model>`. The README names
+  them, and the diagtool prints them in its first line, together with the copyright of
+  sctpoutlier. Without `authors`, this line only contains the copyright.
 - **Affected version.** `affected`, between `link` and `testobj`, is optional and names a
   version of this implementation with the bug, usually the commit directly before the fix:
   a release (`affected 0.9.5.0`) or a complete commit ID with 40 digits. For `cppdcsctp`,

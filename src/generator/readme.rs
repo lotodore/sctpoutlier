@@ -62,6 +62,7 @@ fn other_version(spec: &Spec, stack: Stack) -> Option<String> {
 fn applies(case: &str, spec: &Spec, stack: Stack) -> bool {
     let default_version = other_version(spec, stack).is_none();
     match case {
+        "authors" => spec.authors.is_some(),
         "link" => spec.link.is_some(),
         "affected" => spec.affected(stack).is_some(),
         "cross-check" => stack != spec.stack,
@@ -103,6 +104,7 @@ fn fill_in(line: &str, spec: &Spec, stack: Stack) -> String {
         text.push_str(before);
         text.push_str(&match name {
             "title" => spec.title.clone(),
+            "authors" => spec.authors.clone().unwrap_or_default(),
             "link" => spec.link.clone().unwrap_or_default(),
             "description" => wrap_paragraphs(&spec.description, LINE_WIDTH).join("\n"),
             "test" => spec.name.clone(),
@@ -147,6 +149,14 @@ mod tests {
         let opens_port = |stack| readme(&spec, stack).contains("has to open its UDP port");
         assert!(opens_port(Stack::Usrsctp));
         assert!(!opens_port(Stack::Dcsctp));
+    }
+
+    #[test]
+    fn names_the_authors() {
+        let mut spec = spec();
+        assert!(!readme(&spec, Stack::Dcsctp).contains("Authors"));
+        spec.authors = Some("Jane Doe".to_owned());
+        assert!(readme(&spec, Stack::Dcsctp).contains("\n## Authors\n\nJane Doe\n\nLicense: "));
     }
 
     #[test]
