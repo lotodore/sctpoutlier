@@ -117,8 +117,8 @@ list `sids` wherever the table shows it. Stream IDs start at 0 and end at `strea
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
 | `send diagtool sctp.reconfig out_reset [sids=<n>,…] last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
 | `stop diagtool sctp.sack` | do not acknowledge anything from now on |
-| `delay diagtool sctp.sack by=<time>` | delay acknowledgements by this time |
-| `delay diagtool sctp.sack until=rtx` | send a SACK only when a packet repeats data and contains no new data |
+| `delay diagtool sctp.sack by=<time>` | acknowledge new data later from now on. For the sender, this is like a slower network and raises its RTO |
+| `delay diagtool sctp.sack until=rtx` | from now on, only acknowledge data that has been retransmitted. This is like a lost first packet, but does not depend on a time |
 | `resume diagtool sctp.sack` | acknowledge immediately again, including what has arrived in the meantime. Only below `stop` or `delay`, because every test starts like this |
 | `send diagtool sctp.sack cum_tsn=<name>.tsn` | send one SACK that acknowledges everything up to this message of the testobject, but nothing after it, see below. Only below `stop diagtool sctp.sack` |
 | `drop diagtool sctp.data of=<name>[,<name>]` | treat the first transmission of these messages of the testobject as lost. The acknowledgements report the gap |
@@ -173,7 +173,7 @@ names and sequence numbers stay the same.
 | `check testobj crash` | any `observe` | the testobject has crashed |
 | `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | `wait diagtool sctp.reconfig_resp` without `result` | the stream reset was answered like this |
 | `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | `wait diagtool sctp.forward_tsn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
-| `check testobj sctp.status unack<op><n>` | `sync` | the reported number of unacknowledged DATA chunks matches the comparison |
+| `check testobj sctp.status unack<op><n>` | `sync` | the implementation under test reports unacknowledged data |
 
 ## Wait or observe
 
