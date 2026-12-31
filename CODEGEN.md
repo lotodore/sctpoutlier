@@ -24,17 +24,6 @@ bugs, with their code, are in
 [sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs). This repository only
 contains specifications that test sctpoutlier itself.
 
-Unit tests live next to the module they test, in a file named `<module>_tests.rs`.
-For example, `src/generator.rs` has `src/generator_tests.rs` and
-`src/generator/base.rs` has `src/generator/base_tests.rs`. Keep the tests in a private
-submodule so they can use `super::` to access the code under test. In `src/spec.rs` write
-
-```rust
-#[cfg(test)]
-#[path = "spec_tests.rs"]
-mod tests;
-```
-
 ## Rules for the generated code
 
 The code will be posted in public issues. People have to be able to read and
