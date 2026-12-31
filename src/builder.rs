@@ -12,19 +12,15 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::LoadedSpec;
-use crate::converter::lines;
-use crate::formatter::format as format_spec;
 use crate::generator::{File, generate as generate_files, locked_dcsctp_release};
+use crate::input::{self, LoadedSpec, TESTSPECS};
 use crate::spec::{Addresses, DSL_VERSION, Stack, Version};
 
-const TESTSPECS: &str = "testspecs";
-const SPEC_SUFFIX: &str = ".ospec.txt";
 const GENERATED: &str = "generated";
-const SPECS: &str = "https://github.com/lotodore/sctpoutlier-specs";
 /// What `tools/build-cppdcsctp.sh` creates.
 const CPPDCSCTP_LIB: &str = "lib/libcppdcsctp.a";
 
+#[derive(Default)]
 pub struct Options {
     pub usrsctp: Option<PathBuf>,
     /// Source code to use instead of the version in `Cargo.toml`.
@@ -47,30 +43,37 @@ pub struct Test {
 impl Test {
     /// Loads a test from `testspecs`, by default for the stack it was made for.
     pub fn load(name: &str, stack: Option<Stack>) -> Result<Self> {
-        Self::load_file(&spec_file(name)?, stack, Path::new(GENERATED))
-    }
-
-    /// Loads a test for every stack it can run with.
-    pub fn load_variants(name: &str) -> Result<Vec<Self>> {
-        let stacks = supported_stacks(&spec_file(name)?)?;
-        let variants = stacks.into_iter().map(|s| Self::load(name, Some(s)));
-        variants.collect()
+        Self::load_file(&input::spec_file(name)?, stack, Path::new(GENERATED))
     }
 
     pub fn load_file(spec_file: &Path, stack: Option<Stack>, root: &Path) -> Result<Self> {
-        let loaded = LoadedSpec::load(spec_file)?;
-        let stack = stack.unwrap_or(loaded.spec.stack);
-        ensure!(
-            loaded.spec.supports(stack),
-            "{} uses two addresses, which {stack} does not support",
-            loaded.spec.name
-        );
-        Ok(Self {
-            stack,
+        let mut test = Self::new(LoadedSpec::load(spec_file)?, spec_file, root);
+        if let Some(stack) = stack {
+            ensure!(
+                test.select_stack(stack),
+                "{} uses two addresses, which {stack} does not support",
+                test.name()
+            );
+        }
+        Ok(test)
+    }
+
+    fn new(loaded: LoadedSpec, spec_file: &Path, root: &Path) -> Self {
+        Self {
+            stack: loaded.spec.stack,
             loaded,
             spec_file: spec_file.to_path_buf(),
             root: root.to_path_buf(),
-        })
+        }
+    }
+
+    /// Keep the current stack if the requested one cannot run this test.
+    pub fn select_stack(&mut self, stack: Stack) -> bool {
+        if !self.loaded.spec.supports(stack) {
+            return false;
+        }
+        self.stack = stack;
+        true
     }
 
     pub fn name(&self) -> &str {
@@ -145,63 +148,13 @@ impl Test {
     }
 }
 
-/// The specifications in the current directory (an empty path) or in another one.
-fn testspecs_in(dir: &Path) -> Result<PathBuf> {
-    let testspecs = dir.join(TESTSPECS);
-    ensure!(
-        testspecs.is_dir(),
-        "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {SPECS}"
-    );
-    Ok(testspecs)
-}
-
-fn spec_file(name: &str) -> Result<PathBuf> {
-    Ok(testspecs_in(Path::new(""))?.join(format!("{name}{SPEC_SUFFIX}")))
-}
-
-/// The stacks a test can run with.
-pub fn supported_stacks(spec_file: &Path) -> Result<Vec<Stack>> {
-    let spec = LoadedSpec::load(spec_file)?.spec;
-    let stacks = Stack::ALL.into_iter();
-    Ok(stacks.filter(|stack| spec.supports(*stack)).collect())
-}
-
-/// The names of all tests in `testspecs`.
-pub fn all_tests() -> Result<Vec<String>> {
-    tests_in(&testspecs_in(Path::new(""))?)
-}
-
-pub fn all_spec_files() -> Result<Vec<PathBuf>> {
-    spec_files(&testspecs_in(Path::new(""))?)
-}
-
-fn tests_in(dir: &Path) -> Result<Vec<String>> {
-    let files = spec_files(dir)?;
-    let names = files.iter().filter_map(|f| f.file_name()?.to_str());
-    let names = names.filter_map(|name| name.strip_suffix(SPEC_SUFFIX));
-    Ok(names.map(str::to_owned).collect())
-}
-
-/// All specifications in a directory, sorted by name.
-pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
-        let path = entry?.path();
-        if path.to_string_lossy().ends_with(SPEC_SUFFIX) {
-            files.push(path);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 /// Checks that `testcode` contains every test exactly once, for the stack in its header,
 /// and that it is what the generator creates, in plain text. This also finds the code of a
 /// test that was renamed or removed.
 pub fn check_all(dir: &Path) -> Result<()> {
     let root = dir.join(GENERATED);
     let mut expected = Vec::new();
-    for file in spec_files(&testspecs_in(dir)?)? {
+    for file in input::all_spec_files(dir)? {
         let test = Test::load_file(&file, None, &root)?;
         let files = test.expected_files();
         let changed = changed_files(&test.code(), &files)?;
@@ -238,20 +191,18 @@ pub fn check_all(dir: &Path) -> Result<()> {
 /// Converts a specification to the current version if necessary, and formats it. The code
 /// of the test is not generated again.
 pub fn unify(file: &Path, dry_run: bool) -> Result<()> {
-    let loaded = LoadedSpec::load(file)?;
-    let (_, text) =
-        format_spec(&lines(&loaded.text)).with_context(|| file.display().to_string())?;
+    let loaded = LoadedSpec::for_unify(file)?;
     if dry_run {
         // Only the specification itself goes to the standard output.
         eprintln!("spec     {}", file.display());
-        print!("{text}");
+        print!("{}", loaded.text);
         return Ok(());
     }
-    if loaded.converted_from.is_none() && text == loaded.text {
+    if !loaded.changed {
         println!("ok       {}", file.display());
         return Ok(());
     }
-    write(file, &text)?;
+    write(file, &loaded.text)?;
     if let Some(version) = loaded.converted_from {
         println!("done     converted from version {version} to {DSL_VERSION}");
     }
@@ -259,9 +210,11 @@ pub fn unify(file: &Path, dry_run: bool) -> Result<()> {
     let Some(dir) = file.parent().filter(|dir| dir.ends_with(TESTSPECS)) else {
         return Ok(());
     };
-    let test = Test::load_file(file, None, &dir.with_file_name(GENERATED))?;
-    let changed = changed_files(&test.code(), &test.expected_files());
-    if test.code().is_dir() && !changed.is_ok_and(|files| files.is_empty()) {
+    let test = Test::new(loaded, file, &dir.with_file_name(GENERATED));
+    let code = test.code();
+    if code.is_dir()
+        && !changed_files(&code, &test.expected_files()).is_ok_and(|files| files.is_empty())
+    {
         println!(
             "note     the code has to be generated again: `cargo outlier generate {}`",
             test.arguments()
@@ -386,8 +339,22 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Without `--testobj`, clean every supported variant of the same specification.
+pub fn clean(name: &str, stack: Option<Stack>) -> Result<()> {
+    let mut test = Test::load(name, stack)?;
+    if stack.is_some() {
+        return clean_variant(&test);
+    }
+    for stack in Stack::ALL {
+        if test.select_stack(stack) {
+            clean_variant(&test)?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes programs and logs, and the code of a cross-check.
-pub fn clean(test: &Test) -> Result<()> {
+fn clean_variant(test: &Test) -> Result<()> {
     for side in ["diagtool", "testobject"] {
         remove_if_present(&test.program(side))?;
     }
@@ -683,7 +650,10 @@ mod tests {
         fs::copy(SPEC, &file).unwrap();
         let test = Test::load_file(&file, None, &dir.join(GENERATED)).unwrap();
         let error = check_all(&specs).unwrap_err().to_string();
-        assert!(error.contains(SPECS), "{error}");
+        assert!(
+            error.contains("https://github.com/lotodore/sctpoutlier-specs"),
+            "{error}"
+        );
         assert!(check_all(&dir).is_err());
         generate(&test).unwrap();
         check_all(&dir).unwrap();
@@ -744,16 +714,13 @@ mod tests {
         let test = Test::load_file(&file, Some(Stack::Dcsctp), &root).unwrap();
         assert!(test.code().starts_with(root.join("crosscheck")));
         let options = Options {
-            usrsctp: None,
-            dcsctp: None,
-            cppdcsctp: None,
             dry_run: true,
-            deny_warnings: false,
+            ..Options::default()
         };
         build(&test, &options).unwrap();
         let changed = changed_files(&test.code(), &test.expected_files()).unwrap();
         assert!(changed.is_empty(), "{changed:?}");
-        clean(&test).unwrap();
+        clean_variant(&test).unwrap();
         assert!(!test.code().exists());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -805,9 +772,12 @@ mod tests {
             "selftests/reproduced",
             "selftests/not_reproduced",
         ] {
-            for file in spec_files(Path::new(dir)).unwrap() {
-                for stack in supported_stacks(&file).unwrap() {
-                    let test = Test::load_file(&file, Some(stack), Path::new(GENERATED)).unwrap();
+            for file in input::spec_files(Path::new(dir)).unwrap() {
+                let mut test = Test::load_file(&file, None, Path::new(GENERATED)).unwrap();
+                for stack in Stack::ALL {
+                    if !test.select_stack(stack) {
+                        continue;
+                    }
                     for file in test.expected_files() {
                         check_plain_text(&file.content).unwrap();
                     }

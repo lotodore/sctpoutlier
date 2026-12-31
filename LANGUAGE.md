@@ -151,9 +151,14 @@ during this line. It is not possible for `setup` and `check`.
 
 ## Conditions
 
-All `check` lines have to be true for the bug to count as reproduced. Each needs a
-comment, which is quoted at the place where the generated code decides. A test
-without `check` always ends with `NOT REPRODUCED`.
+All `check` lines have to be true for the bug to count as reproduced. If a test
+has no `check`, `cargo outlier` warns you. Every run that completes normally
+then reports `NOT REPRODUCED`.
+
+Explain each condition in a comment at the end of its `check` line. If the
+comment is missing or empty, `cargo outlier` warns you and the condition still
+counts. Where `diagtool.rs` decides the result, it quotes the `check` line in
+place of the missing explanation. `unify` does not add a comment.
 
 A `check` never waits. It evaluates what has happened up to its line. The second column says
 which line is needed above it, see the next section.

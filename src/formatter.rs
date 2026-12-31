@@ -3,10 +3,8 @@
 //! Gives all specifications the same form: columns, spaces and empty lines. The words and
 //! their order, and the text of the comments, remain as they are.
 
-use anyhow::{Result, ensure};
-
 use crate::converter::Line;
-use crate::spec::{Item, Spec, header, line};
+use crate::spec::{Item, header, line};
 
 const HEADER_KEYWORDS: [&str; 7] = [
     "sctpoutlier",
@@ -18,19 +16,8 @@ const HEADER_KEYWORDS: [&str; 7] = [
     "testobj",
 ];
 
-/// Formats a valid specification. Returns its new text and what it means.
-pub fn format(lines: &[Line]) -> Result<(Spec, String)> {
-    let before = Spec::parse_lines(lines)?;
-    let text = format_lines(lines);
-    let after = Spec::parse(&text)?;
-    ensure!(
-        after == before,
-        "formatting would change the meaning, this is a mistake in sctpoutlier"
-    );
-    Ok((after, text))
-}
-
-fn format_lines(lines: &[Line]) -> String {
+/// Formats the lines of an already checked specification.
+pub fn format(lines: &[Line]) -> String {
     let mut lines = lines.iter().map(|line| line.text.trim()).peekable();
     let mut text = String::new();
 
@@ -105,11 +92,14 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::builder::spec_files;
     use crate::converter::lines;
+    use crate::input::spec_files;
+    use crate::spec::Spec;
 
     fn format_text(text: &str) -> String {
-        format(&lines(text)).unwrap().1
+        let formatted = format(&lines(text));
+        assert_eq!(Spec::parse(text).unwrap(), Spec::parse(&formatted).unwrap());
+        formatted
     }
 
     #[test]

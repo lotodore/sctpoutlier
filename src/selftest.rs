@@ -11,7 +11,8 @@ use std::process::ExitCode;
 
 use anyhow::{Result, ensure};
 
-use crate::builder::{self, Options, Test, spec_files};
+use crate::builder::{self, Options, Test};
+use crate::input::spec_files;
 use crate::runner::{self, Outcome};
 use crate::spec::Stack;
 
@@ -26,7 +27,16 @@ const ROOT: &str = "generated/selftest";
 
 /// Runs everything once with one stack. The exit code is 0 if all results are as
 /// expected.
-pub fn run(stack: Stack, options: &Options) -> Result<ExitCode> {
+pub fn run(stack: Stack, mut options: Options) -> Result<ExitCode> {
+    ensure!(
+        stack == Stack::Usrsctp || options.usrsctp.is_none(),
+        "selftest only uses --usrsctp together with --testobj usrsctp"
+    );
+    ensure!(
+        stack == Stack::Cppdcsctp || options.cppdcsctp.is_none(),
+        "selftest only uses --cppdcsctp together with --testobj cppdcsctp"
+    );
+    options.deny_warnings = true;
     ensure!(!options.dry_run, "selftest does not support --dry-run");
     let mut table = Vec::new();
     let (mut failures, mut skipped) = (0, 0);
@@ -45,7 +55,7 @@ pub fn run(stack: Stack, options: &Options) -> Result<ExitCode> {
             table.push(skip(test.name(), &reason));
             continue;
         }
-        builder::build(&test, options)?;
+        builder::build(&test, &options)?;
         builder::remove_logs(&test)?;
         let (outcome, log) = runner::run_once(&test)?;
         let passed = outcome == expected;
@@ -100,11 +110,11 @@ fn all_selftests(stack: Stack) -> Result<(Vec<Expectation>, Vec<Test>)> {
     let (mut tests, mut unsupported) = (Vec::new(), Vec::new());
     for (dir, expected) in SELFTESTS {
         for file in spec_files(Path::new(dir))? {
-            let load = |stack| Test::load_file(&file, stack, Path::new(ROOT));
-            if builder::supported_stacks(&file)?.contains(&stack) {
-                tests.push((load(Some(stack))?, expected));
+            let mut test = Test::load_file(&file, None, Path::new(ROOT))?;
+            if test.select_stack(stack) {
+                tests.push((test, expected));
             } else {
-                unsupported.push(load(None)?);
+                unsupported.push(test);
             }
         }
     }

@@ -1,0 +1,41 @@
+Usage: cargo outlier <command>
+
+  language                      describe the language of the specifications
+  check <file.ospec.txt>...     check a specification and print its hash
+  check --all                   check all specifications in testspecs/, and that the code
+                                in generated/testcode/ is exactly what belongs to them
+  unify <file.ospec.txt>...     convert a specification to the current version of the
+                                language, format it and overwrite the file
+  unify --all                   the same for all specifications in testspecs/
+        --dry-run               only print the result
+  generate <test>... | --all    generate the code of a test
+  build <test>... | --all       build diagtool and testobject of a test, and generate
+                                the code if there is none yet
+        --usrsctp <prefix>      location of usrsctp
+        --dcsctp <directory>    source code of dcsctp to use instead of the version
+                                from crates.io
+        --cppdcsctp <directory> location of cppdcsctp, see tools/build-cppdcsctp.sh
+        --dry-run               only print the commands
+  run <test>... | --all         run a test that has been built
+        --repeat <n>            number of runs, default 1
+        --expect reproduced     exit code 0 if the bug occurs at least once (default)
+        --expect fixed          exit code 0 if the bug does not occur
+  clean <test>...               delete programs and logs of a test, also those of
+                                the cross-checks
+  selftest                      check sctpoutlier itself, in its own directory. Uses
+                                dcsctp, which needs no C or C++ compiler, or the
+                                implementation selected with --testobj
+        --usrsctp <prefix>      location of usrsctp
+        --dcsctp <directory>    source code of dcsctp
+        --cppdcsctp <directory> location of cppdcsctp
+
+  --testobj usrsctp|dcsctp|cppdcsctp
+                                implementation in the testobject. dcsctp is written in
+                                Rust, cppdcsctp is the C++ implementation of WebRTC.
+                                Without this option, generate, build and run use the
+                                one in the header of the specification
+
+Exit codes: 0 expectation met, 1 expectation not met, 2 error
+
+SCTP tests for usrsctp, dcsctp and WebRTC, and how to write one:
+https://github.com/lotodore/sctpoutlier-specs

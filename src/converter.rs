@@ -60,12 +60,11 @@ pub fn convert(text: &str, version: u32) -> Result<Vec<Line>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::Path;
 
     use super::*;
-    use crate::builder::spec_files;
-    use crate::formatter::format;
+    use crate::input::{LoadedSpec, spec_files};
+    use crate::spec::Spec;
 
     #[test]
     fn recognizes_old_versions() {
@@ -88,16 +87,14 @@ mod tests {
             files.extend(spec_files(&dir.join("selftests")).unwrap());
             assert!(!files.is_empty());
             for file in files {
-                let text = fs::read_to_string(&file).unwrap();
-                assert_eq!(old_version(&text), Some(version), "{}", file.display());
-                let lines = convert(&text, version).unwrap();
-                format(&lines).unwrap_or_else(|e| panic!("{}: {e:#}", file.display()));
+                let loaded = LoadedSpec::load(&file).unwrap_or_else(|e| panic!("{e:#}"));
+                assert_eq!(loaded.converted_from, Some(version), "{}", file.display());
             }
         }
     }
 
     #[test]
-    fn errors_name_the_line_in_the_original_file() {
+    fn diagnostics_use_the_line_in_the_original_file() {
         // Two lines are inserted above the mistake.
         let text = "sctpoutlier 1\ntest demo\ntitle Demo\ntestobj dcsctp\n\n\
                     setup testobj role=server\nsetup testobj sctp.heartbeat=1s\n\
@@ -107,12 +104,19 @@ mod tests {
                     wait diagtool sctp.data of=a rtx>=1\n\
                     check diagtool sctp.data rtx>=2 of=a before sctp.heartbeat # y\n\
                     wait diagtool sctp.dta of=a\n";
-        let error = format!("{:#}", format(&convert(text, 1).unwrap()).unwrap_err());
+        let error = format!(
+            "{:#}",
+            Spec::parse_lines(&convert(text, 1).unwrap()).unwrap_err()
+        );
         assert!(error.starts_with("line 15: "), "{error}");
-        // A line that has been changed is still the same line.
+        // The second check needs a warning on line 14, even after both insertions.
         let text = text.replace("sctp.dta", "sctp.data").replace(" # y", "");
-        let error = format!("{:#}", format(&convert(&text, 1).unwrap()).unwrap_err());
-        assert!(error.starts_with("line 14: `check` needs"), "{error}");
+        let spec = Spec::parse_lines(&convert(&text, 1).unwrap()).unwrap();
+        let check = spec
+            .statements()
+            .find(|s| s.action.is_check() && s.comment.is_none())
+            .unwrap();
+        assert_eq!(check.line, 14);
         assert!(convert("sctpoutlier 1\n# \t", 1).is_err());
     }
 }

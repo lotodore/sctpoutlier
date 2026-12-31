@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem;
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -190,6 +191,8 @@ pub struct Step {
 
 #[derive(Debug)]
 pub struct Statement {
+    /// Source line for diagnostics. A conversion can insert or remove lines.
+    pub line: usize,
     /// The line without its comment, to be quoted in the generated code.
     pub source: String,
     /// The comment at the end of the line.
@@ -199,8 +202,7 @@ pub struct Statement {
     pub action: Action,
 }
 
-/// Two statements are the same if they have the same meaning. The spaces in `source` do
-/// not matter.
+/// Formatting can change the line number and spacing without changing the meaning.
 impl PartialEq for Statement {
     fn eq(&self, other: &Self) -> bool {
         (&self.comment, self.log, &self.action) == (&other.comment, other.log, &other.action)
@@ -613,14 +615,11 @@ impl Spec {
             let (action, log) = state
                 .statement(&items)
                 .with_context(|| format!("line {number}"))?;
-            let comment = trailing.map(|text| text.trim().to_owned());
-            ensure!(
-                !action.is_check() || comment.as_ref().is_some_and(|text| !text.is_empty()),
-                "line {number}: `check` needs a comment that says what the condition means"
-            );
+            let comment = trailing.map(str::trim).filter(|text| !text.is_empty());
             step.statements.push(Statement {
+                line: *number,
                 source: source.trim().to_owned(),
-                comment,
+                comment: comment.map(str::to_owned),
                 log,
                 action,
             });
@@ -650,6 +649,25 @@ impl Spec {
 
     pub fn statements(&self) -> impl Iterator<Item = &Statement> {
         self.steps.iter().flat_map(|step| &step.statements)
+    }
+
+    /// Call once before formatting, while the line numbers still refer to the input file.
+    pub fn print_warnings(&self, path: &Path) {
+        let file = path.display();
+        let mut checks = self.statements().filter(|s| s.action.is_check()).peekable();
+        if checks.peek().is_none() {
+            eprintln!(
+                "warning: {file}: no check statement. A completed run always reports NOT REPRODUCED."
+            );
+        }
+        for check in checks {
+            if check.comment.is_none() {
+                eprintln!(
+                    "warning: {file}:{}: add a comment explaining what this check means",
+                    check.line
+                );
+            }
+        }
     }
 
     /// The version with the bug, `None` for a cross-check: there is no bug to be found.
@@ -2845,7 +2863,7 @@ mod tests {
         }
         let error = |condition: &str| error(&format!("{body}{condition}"));
         let result = "check diagtool sctp.reconfig_resp req=r.seq result";
-        assert!(error(&format!("{result}=performed")).contains("needs a comment"));
+        parse(&format!("{body}{result}=performed")).unwrap();
         assert!(error(&format!("{result}=done # x")).contains("unknown result `done`"));
         assert!(
             error("check diagtool sctp.reconfig_resp req=a.seq result=performed # x")

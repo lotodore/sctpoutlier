@@ -201,7 +201,7 @@ struct RustParts {
     /// Messages of the diagtool with `size`, whose text is longer than their name.
     filled_up: BTreeSet<String>,
     /// Variables and meanings of the conditions.
-    conditions: Vec<(String, String)>,
+    conditions: Vec<(String, Vec<String>)>,
     performed: bool,
     in_progress: bool,
     /// Whether a fixed duration occurs.
@@ -405,9 +405,12 @@ fn diagtool_blocks(spec: &Spec, parts: &mut RustParts) -> Vec<Block> {
             }
             blocks.current.code.extend(code);
             if statement.action.is_check() {
-                let meaning = statement.comment.as_deref().unwrap_or_default();
+                let meaning = match &statement.comment {
+                    Some(comment) => wrap(&sentence(comment), LINE_WIDTH - 10),
+                    None => vec![statement.source.clone()],
+                };
                 let variable = condition_name(&statement.action);
-                parts.conditions.push((variable, sentence(meaning)));
+                parts.conditions.push((variable, meaning));
             }
         }
         blocks.end_step();
@@ -751,7 +754,7 @@ fn condition_name(action: &Action) -> String {
 }
 
 /// The end of the test: decides about the result.
-fn decision(conditions: &[(String, String)]) -> String {
+fn decision(conditions: &[(String, Vec<String>)]) -> String {
     let count = match conditions.len() {
         0 => {
             return "    // The specification contains no check, because there is no bug to look for.\n    \
@@ -768,7 +771,7 @@ fn decision(conditions: &[(String, String)]) -> String {
     )];
     for (index, (_, meaning)) in conditions.iter().enumerate() {
         let mut number = format!("{}. ", index + 1);
-        for line in wrap(meaning, LINE_WIDTH - 10) {
+        for line in meaning {
             lines.push(format!("{number}{line}"));
             number = "   ".to_owned();
         }
@@ -931,7 +934,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
-    use crate::builder::spec_files;
+    use crate::input::spec_files;
 
     /// Almost every statement, with names as long as possible.
     const EVERYTHING: &str = include_str!("../testdata/everything.ospec.txt");
@@ -967,7 +970,7 @@ mod tests {
     }
 
     /// Every specification there is, for every stack it can run with.
-    fn all_variants() -> Vec<(Spec, Stack)> {
+    fn for_each_variant(mut check: impl FnMut(&Spec, Stack)) {
         let small = "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\nsetup testobj role=server\n\
                      setup diagtool sctp.init streams=1\nconnect diagtool\n";
         let mut texts = [EVERYTHING, ABANDONED, PATHS, INTERLEAVING, small]
@@ -1015,7 +1018,7 @@ mod tests {
         }
         counts.push_str("check diagtool sctp.data rtx<=18446744073709551615 of=x # x\n");
         texts.push(format!(
-            "{counts}sync measured\ncheck testobj sctp.status unack>=0 # x\n"
+            "{counts}sync measured\ncheck testobj sctp.status unack>=0\n"
         ));
         for dir in [
             "selftests/reproduced",
@@ -1026,25 +1029,25 @@ mod tests {
                 texts.push(std::fs::read_to_string(file).unwrap());
             }
         }
-        let mut variants = Vec::new();
-        for (text, stack) in texts.iter().flat_map(|t| Stack::ALL.map(|s| (t, s))) {
-            let spec = Spec::parse(text).unwrap();
-            if spec.supports(stack) {
-                variants.push((spec, stack));
+        for text in texts {
+            let spec = Spec::parse(&text).unwrap();
+            for stack in Stack::ALL {
+                if spec.supports(stack) {
+                    check(&spec, stack);
+                }
             }
         }
-        variants
     }
 
     #[test]
     fn rust_code_is_formatted() {
-        for (spec, stack) in all_variants() {
-            for file in generate(&spec, stack, "test 01234567") {
+        for_each_variant(|spec, stack| {
+            for file in generate(spec, stack, "test 01234567") {
                 if file.name.ends_with(".rs") {
                     check_format(&file.content);
                 }
             }
-        }
+        });
     }
 
     /// The compiler finds everything in the diagtool that is missing or not used. The
@@ -1055,8 +1058,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sctpoutlier-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut all_errors = String::new();
-        for (spec, stack) in all_variants() {
-            for file in generate(&spec, stack, "test 01234567") {
+        for_each_variant(|spec, stack| {
+            for file in generate(spec, stack, "test 01234567") {
                 std::fs::write(dir.join(file.name), file.content).unwrap();
             }
             let output = Command::new("rustc")
@@ -1070,7 +1073,7 @@ mod tests {
                 let errors = String::from_utf8_lossy(&output.stderr);
                 all_errors += &format!("{} with {stack}: {errors}\n", spec.name);
             }
-        }
+        });
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(all_errors.is_empty(), "{all_errors}");
     }
@@ -1078,8 +1081,8 @@ mod tests {
     /// A comment must not mention a function that this test does not contain.
     #[test]
     fn comments_only_mention_what_exists() {
-        for (spec, stack) in all_variants() {
-            let files = generate(&spec, stack, "test 01234567");
+        for_each_variant(|spec, stack| {
+            let files = generate(spec, stack, "test 01234567");
             let code = |file: &&File| file.name.ends_with(".rs") || file.name.contains(".c");
             let code: Vec<_> = files.iter().filter(code).collect();
             let lines = || code.iter().flat_map(|file| file.content.lines());
@@ -1097,7 +1100,7 @@ mod tests {
                     assert!(exists, "{} has no {name}: {line}", spec.name);
                 }
             }
-        }
+        });
     }
 
     /// Makes sure that rustfmt would not change the code.
@@ -1152,8 +1155,10 @@ mod tests {
                 if !spec.supports(stack) {
                     continue;
                 }
-                let diagtool = content(text, stack, "diagtool.rs");
-                let testobject = content(text, stack, testobject);
+                let files = generate(&spec, stack, "test 01234567");
+                let source = |name| &files.iter().find(|f| f.name == name).unwrap().content;
+                let diagtool = source("diagtool.rs");
+                let testobject = source(testobject);
                 for statement in spec.statements() {
                     let quote = format!(" SPEC: {}", statement.source);
                     let action = &statement.action;
