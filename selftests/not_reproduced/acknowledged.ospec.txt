@@ -33,4 +33,4 @@ sync    load_ends log=off
 
 wait    testobj   sctp.dry
 sync    all_acknowledged log=off
-check   testobj   sctp.status unack!=0   # something is still unacknowledged
+check   testobj   sctp.status unack>=1   # something is still unacknowledged
