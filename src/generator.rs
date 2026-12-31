@@ -20,7 +20,8 @@ use std::mem;
 use std::time::Duration;
 
 use crate::spec::{
-    Action, Addresses, Extension, Observation, Paragraphs, ResetResult, Sack, Spec, Stack, Time,
+    Action, Addresses, Comparison, Extension, Observation, Paragraphs, ResetResult, Sack, Spec,
+    Stack, Time,
 };
 
 /// Reduced to what a test needs, see `base`.
@@ -349,8 +350,7 @@ fn used_variables(spec: &Spec) -> BTreeSet<String> {
             }
             | Action::WaitSkipped(name)
             | Action::SendSack(name)
-            | Action::CheckNotRetransmitted(name)
-            | Action::CheckRetransmitted { name, .. }
+            | Action::CheckRetransmissions { name, .. }
             | Action::CheckSkippedSsn(name)
             | Action::CheckNotSkipped(name) => used.insert(format!("{name}_tsn")),
             _ => false,
@@ -643,15 +643,42 @@ fn observe<'a>(
     code
 }
 
-/// The event a condition looks for, or is the absence of, as a call of the diagtool.
+/// Rust expression for a comparison of an unsigned count.
+fn compare_count(count: &str, comparison: Comparison) -> String {
+    use Comparison::*;
+    match comparison {
+        // Avoid unused_comparisons at the limits of the unsigned range.
+        Ge(0) => format!("{count}.cmp(&0).is_ge()"),
+        Lt(0) => format!("{count}.cmp(&0).is_lt()"),
+        Gt(u64::MAX) => format!("{count}.cmp(&u64::MAX).is_gt()"),
+        Le(u64::MAX) => format!("{count}.cmp(&u64::MAX).is_le()"),
+        Eq(n) => format!("{count} == {n}"),
+        Ne(n) => format!("{count} != {n}"),
+        Lt(n) => format!("{count} < {n}"),
+        Le(n) => format!("{count} <= {n}"),
+        Gt(n) => format!("{count} > {n}"),
+        Ge(n) => format!("{count} >= {n}"),
+    }
+}
+
+/// When the count can only increase, equality and inequality are settled only
+/// after passing the requested value, or at the end of the observation.
+fn decided_at(count: Comparison) -> Comparison {
+    use Comparison::*;
+    match count {
+        Ge(n) | Lt(n) => Ge(n),
+        Eq(n) | Ne(n) | Le(n) | Gt(n) => Gt(n),
+    }
+}
+
+/// The event that settles a condition, as a call of the diagtool.
 /// `None` if the condition does not depend on an observation.
 fn observed_event(action: &Action, parts: &RustParts) -> Option<String> {
     Some(match action {
         Action::CheckNotDelivered(name) => format!("was_delivered({})", sent_text(name, parts)),
         Action::CheckNotSent(name) => format!("was_sent(\"{name}\")"),
-        Action::CheckNotRetransmitted(name) => format!("was_retransmitted({name}_tsn, 1)"),
-        Action::CheckRetransmitted { name, times } => {
-            format!("was_retransmitted({name}_tsn, {times})")
+        Action::CheckRetransmissions { name, count } => {
+            compare_count(&format!("retransmissions({name}_tsn)"), decided_at(*count))
         }
         Action::CheckNotSkipped(name) => format!("was_skipped({name}_tsn)"),
         Action::CheckNotAnswered(_) => "was_answered_with_sack()".to_owned(),
@@ -662,20 +689,22 @@ fn observed_event(action: &Action, parts: &RustParts) -> Option<String> {
 
 /// Evaluates one condition and stores the result in a variable.
 fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
-    let mut before = Vec::new();
     let value = match action {
         Action::CheckResetResult { reset, expected } => {
             let constant = result_constant(*expected, parts);
             format!("{reset}_result == {constant};")
         }
-        Action::CheckUnacknowledged => {
-            before.push("let status = diagtool.wait_report(&[\"status\"])?;".to_owned());
-            "!status.contains(\"unacknowledged=0\");".to_owned()
+        Action::CheckUnacknowledged(count) => {
+            format!("{};", compare_count("diagtool.unacknowledged()?", *count))
+        }
+        Action::CheckRetransmissions { name, count } => {
+            let actual = format!("diagtool.retransmissions({name}_tsn)");
+            format!("{};", compare_count(&actual, *count))
         }
         Action::CheckSkippedSsn(name) => {
             format!("!diagtool.was_skipped_with_its_ssn({name}_tsn);")
         }
-        Action::CheckRetransmitted { .. } | Action::CheckCrash => {
+        Action::CheckCrash => {
             format!(
                 "diagtool.{};",
                 observed_event(action, parts).unwrap_or_default()
@@ -687,8 +716,7 @@ fn check_code(action: &Action, parts: &mut RustParts) -> Vec<String> {
             observed_event(action, parts).unwrap_or_default()
         ),
     };
-    before.extend(assign(&condition_name(action), &value));
-    before
+    assign(&condition_name(action), &value)
 }
 
 /// Name of the variable that holds the result of a condition.
@@ -700,12 +728,20 @@ fn condition_name(action: &Action) -> String {
         },
         Action::CheckNotDelivered(name) => format!("{name}_not_delivered"),
         Action::CheckNotSent(name) => format!("{name}_not_sent"),
-        Action::CheckNotRetransmitted(name) => format!("{name}_not_retransmitted"),
-        Action::CheckRetransmitted { name, times: 1, .. } => format!("{name}_retransmitted"),
-        Action::CheckRetransmitted { name, times, .. } => {
-            format!("{name}_retransmitted_{times}_times")
+        Action::CheckRetransmissions { name, count } => {
+            use Comparison::*;
+            match count {
+                Eq(0) => format!("{name}_not_retransmitted"),
+                Ge(1) => format!("{name}_retransmitted"),
+                Eq(n) => format!("{name}_rtx_eq_{n}"),
+                Ne(n) => format!("{name}_rtx_ne_{n}"),
+                Lt(n) => format!("{name}_rtx_lt_{n}"),
+                Le(n) => format!("{name}_rtx_le_{n}"),
+                Gt(n) => format!("{name}_rtx_gt_{n}"),
+                Ge(n) => format!("{name}_rtx_ge_{n}"),
+            }
         }
-        Action::CheckUnacknowledged => "data_unacknowledged".to_owned(),
+        Action::CheckUnacknowledged(_) => "unack_matches".to_owned(),
         Action::CheckSkippedSsn(name) => format!("{name}_ssn_not_reported"),
         Action::CheckNotSkipped(name) => format!("{name}_not_skipped"),
         Action::CheckNotAnswered(name) => format!("{name}_not_answered"),
@@ -885,253 +921,9 @@ fn testobject_blocks(
 fn ends_with_status(spec: &Spec) -> bool {
     let actions = spec.statements().map(|s| &s.action);
     let last = actions.filter(|a| a.concerns_testobject()).last();
-    last == Some(&Action::CheckUnacknowledged)
+    matches!(last, Some(Action::CheckUnacknowledged(_)))
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::Write;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-
-    use super::*;
-    use crate::builder::spec_files;
-
-    /// Almost every statement, with names as long as possible.
-    const EVERYTHING: &str = include_str!("../testdata/everything.ospec.txt");
-    /// The statements that cannot be combined with some of the others.
-    const ABANDONED: &str = include_str!("../testdata/abandoned.ospec.txt");
-    /// The statements for tests with two paths.
-    const PATHS: &str = include_str!("../testdata/paths.ospec.txt");
-    /// The statements about fragments and message interleaving.
-    const INTERLEAVING: &str = include_str!("../testdata/interleaving.ospec.txt");
-
-    fn content(text: &str, stack: Stack, name: &str) -> String {
-        let spec = Spec::parse(text).unwrap();
-        let mut files = generate(&spec, stack, "test 01234567").into_iter();
-        files.find(|file| file.name == name).unwrap().content
-    }
-
-    #[test]
-    fn the_first_line_names_the_authors() {
-        let line = |authors: &str| {
-            let mut spec = Spec::parse(ABANDONED).unwrap();
-            spec.authors = (!authors.is_empty()).then(|| authors.to_owned());
-            copyright(&spec)
-        };
-        let copyright = "sctpoutlier, Copyright (c) 2026 Lothar May";
-        assert_eq!(line(""), copyright);
-        assert_eq!(line("Lothar May"), copyright);
-        let expected = format!("{copyright}, written with Claude Opus 5.6");
-        assert_eq!(line("Lothar May and Claude Opus 5.6"), expected);
-        for authors in ["Jane Doe and Claude Opus 5.6", "Lothar Mayer"] {
-            assert_eq!(line(authors), format!("{copyright}, test by {authors}"));
-        }
-        assert_eq!(format_string(r#"a "b" {c} \"#), r#""a \"b\" {{c}} \\""#);
-    }
-
-    /// Every specification there is, for every stack it can run with.
-    fn all_variants() -> Vec<(Spec, Stack)> {
-        let small = "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\nsetup testobj role=server\n\
-                     setup diagtool sctp.init streams=1\nconnect diagtool\n";
-        let mut texts = [EVERYTHING, ABANDONED, PATHS, INTERLEAVING, small]
-            .map(str::to_owned)
-            .to_vec();
-        // Fragments and interleaving change the same parts of the diagtool as other statements.
-        let interleaving = small
-            .replace(
-                "role=server",
-                "role=server\nsetup testobj sctp.interleaving=on",
-            )
-            .replace("init", "init ext=forward_tsn,idata");
-        let send = "send testobj sctp.message sid=0 max_rtx=1 as a\n";
-        let fragments =
-            "send testobj sctp.message sid=0 size=3000 as b\nwait diagtool sctp.data of=b\n";
-        let retransmission = "wait diagtool sctp.data of=a rtx>=1\n\
-                              wait diagtool sctp.forward_tsn of=a\n\
-                              observe diagtool for=1ms\ncheck testobj crash # x\n";
-        let single_sack = "stop diagtool sctp.sack\nwait diagtool sctp.data of=a\n\
-                           send diagtool sctp.sack cum_tsn=a.tsn\n";
-        for rest in [
-            send.to_owned(),
-            format!("drop diagtool sctp.data of=a\n{send}{retransmission}"),
-            format!("drop diagtool sctp.data of=a\n{send}{fragments}{retransmission}"),
-            format!("delay diagtool sctp.sack until=rtx\n{send}{retransmission}"),
-            format!("{send}{single_sack}"),
-        ] {
-            texts.push(format!("{interleaving}{rest}"));
-        }
-        let filled_up =
-            "send diagtool sctp.data sid=0 size=1000 as c\nwait testobj sctp.message of=c\n";
-        texts.push(format!("{small}{fragments}{filled_up}"));
-        texts.push(format!("{small}{send}{single_sack}").replace(" max_rtx=1", ""));
-        texts.push(format!("{PATHS}{fragments}"));
-        for dir in [
-            "selftests/reproduced",
-            "selftests/not_reproduced",
-            "selftests/error",
-        ] {
-            for file in spec_files(Path::new(dir)).unwrap() {
-                texts.push(std::fs::read_to_string(file).unwrap());
-            }
-        }
-        let mut variants = Vec::new();
-        for (text, stack) in texts.iter().flat_map(|t| Stack::ALL.map(|s| (t, s))) {
-            let spec = Spec::parse(text).unwrap();
-            if spec.supports(stack) {
-                variants.push((spec, stack));
-            }
-        }
-        variants
-    }
-
-    #[test]
-    fn rust_code_is_formatted() {
-        for (spec, stack) in all_variants() {
-            for file in generate(&spec, stack, "test 01234567") {
-                if file.name.ends_with(".rs") {
-                    check_format(&file.content);
-                }
-            }
-        }
-    }
-
-    /// The compiler finds everything in the diagtool that is missing or not used. The
-    /// testobjects need an SCTP stack, so the self test compiles them. Without cargo, this
-    /// also makes sure that the diagtool does not use dcsctp.
-    #[test]
-    fn diagtool_contains_only_what_it_needs() {
-        let dir = std::env::temp_dir().join(format!("sctpoutlier-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut all_errors = String::new();
-        for (spec, stack) in all_variants() {
-            for file in generate(&spec, stack, "test 01234567") {
-                std::fs::write(dir.join(file.name), file.content).unwrap();
-            }
-            let output = Command::new("rustc")
-                .args(["--edition", "2024", "--emit", "metadata", "-D", "warnings"])
-                .arg("--out-dir")
-                .arg(&dir)
-                .arg(dir.join("diagtool.rs"))
-                .output()
-                .unwrap();
-            if !output.status.success() {
-                let errors = String::from_utf8_lossy(&output.stderr);
-                all_errors += &format!("{} with {stack}: {errors}\n", spec.name);
-            }
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(all_errors.is_empty(), "{all_errors}");
-    }
-
-    /// A comment must not mention a function that this test does not contain.
-    #[test]
-    fn comments_only_mention_what_exists() {
-        for (spec, stack) in all_variants() {
-            let files = generate(&spec, stack, "test 01234567");
-            let code = |file: &&File| file.name.ends_with(".rs") || file.name.contains(".c");
-            let code: Vec<_> = files.iter().filter(code).collect();
-            let lines = || code.iter().flat_map(|file| file.content.lines());
-            let names = base::names_in(lines());
-            for line in lines().filter(|line| !line.contains("SPEC:")) {
-                let comment = &line[base::without_comment(line).len()..];
-                let quoted = comment.split('`').skip(1).step_by(2);
-                let called = comment
-                    .split("()")
-                    .filter_map(|text| text.rsplit([' ', '`']).next());
-                let called = called.take(comment.matches("()").count());
-                for name in quoted.chain(called) {
-                    let name = name.rsplit("::").next().unwrap_or_default();
-                    let exists = names.contains(name) || names.contains(&format!(".{name}"));
-                    assert!(exists, "{} has no {name}: {line}", spec.name);
-                }
-            }
-        }
-    }
-
-    /// Makes sure that rustfmt would not change the code.
-    fn check_format(code: &str) {
-        let mut rustfmt = Command::new("rustfmt")
-            .args(["--edition", "2024"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = rustfmt.stdin.take().unwrap();
-        stdin.write_all(code.as_bytes()).unwrap();
-        drop(stdin);
-        // Not `--check`, because its exit code is 0 if the code comes from stdin.
-        let output = rustfmt.wait_with_output().unwrap();
-        assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), code);
-    }
-
-    #[test]
-    fn a_message_that_is_never_sent_only_has_a_name_if_it_is_used() {
-        let code = |rest: &str| {
-            let text = format!(
-                "sctpoutlier 2\ntest small\ntitle Small\ntestobj dcsctp\n\
-                 setup testobj role=server\nsetup testobj sctp.enable_stream_reset=on\n\
-                 setup diagtool sctp.init ext=reconfig streams=1\nconnect diagtool\n\
-                 hold diagtool sctp.data sid=0 as lost\n{rest}"
-            );
-            content(&text, Stack::Dcsctp, "diagtool.rs")
-        };
-        let call = "diagtool.data(0, 0, \"lost\");\n";
-        assert!(code("").contains(&format!("is never sent.\n    {call}")));
-        for rest in [
-            "release diagtool lost\n",
-            "send diagtool sctp.reconfig out_reset sids=0 last_tsn=lost.tsn as reset\n",
-        ] {
-            let code = code(rest);
-            assert!(code.contains(&format!("    let lost = {call}")));
-            assert!(!code.contains("is never sent"));
-        }
-    }
-
-    #[test]
-    fn every_statement_is_quoted() {
-        for text in [EVERYTHING, ABANDONED, PATHS, INTERLEAVING] {
-            let spec = Spec::parse(text).unwrap();
-            for (stack, testobject) in [
-                (Stack::Usrsctp, "testobject.c"),
-                (Stack::Dcsctp, "testobject.rs"),
-                (Stack::Cppdcsctp, "testobject.cc"),
-            ] {
-                if !spec.supports(stack) {
-                    continue;
-                }
-                let diagtool = content(text, stack, "diagtool.rs");
-                let testobject = content(text, stack, testobject);
-                for statement in spec.statements() {
-                    let quote = format!(" SPEC: {}", statement.source);
-                    let action = &statement.action;
-                    let concerns_testobject = action.concerns_testobject();
-                    assert_eq!(testobject.contains(&quote), concerns_testobject, "{quote}");
-                    assert_eq!(diagtool.contains(&quote), !action.is_testobject_setup());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn says_when_the_stack_is_a_different_one() {
-        let hint = "The test was made for dcsctp";
-        for name in ["README.md", "diagtool.rs"] {
-            assert!(!content(EVERYTHING, Stack::Dcsctp, name).contains(hint));
-            assert!(content(EVERYTHING, Stack::Usrsctp, name).contains(hint));
-        }
-    }
-
-    #[test]
-    fn wraps_text() {
-        assert_eq!(wrap("one two  three", 7), ["one two", "three"]);
-        assert_eq!(wrap("incomprehensible", 5), ["incomprehensible"]);
-        assert_eq!(
-            wrap_paragraphs(&["a".into(), "b".into()], 9),
-            ["a", "", "b"]
-        );
-        assert_eq!(sentence("usrsctp is slow"), "usrsctp is slow.");
-        assert_eq!(sentence("it is slow."), "It is slow.");
-    }
-}
+#[path = "generator_tests.rs"]
+mod tests;

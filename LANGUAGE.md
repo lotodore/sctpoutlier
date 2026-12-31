@@ -91,6 +91,14 @@ check   testobj   no sctp.message of=old     # what this condition means
 
 ## Statements
 
+**Streams.** Every test needs `setup diagtool sctp.init`. It sets up one stream in each
+direction by default. Set `streams` to a number from 1 to 65535. For example,
+`setup diagtool sctp.init ext=reconfig` enables resets on a single stream.
+
+With one stream, you can leave out `sid=0` on either side, also in `hold` and `flood`.
+A reset then defaults to `sids=0`. With more than one stream, specify `sid` or the reset
+list `sids` wherever the table shows it. Stream IDs start at 0 and end at `streams - 1`.
+
 | Statement | Meaning |
 |---|---|
 | `setup testobj role=server` | always the first `setup testobj` line: the testobject waits for the association |
@@ -102,15 +110,15 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
 | `setup testobj sctp.rcvbuf=5K` | size of the receive buffer, written in the same way, at least 1500 bytes. Without it, the default of the implementation |
 | `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
-| `setup diagtool sctp.init streams=<n> [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
+| `setup diagtool sctp.init [streams=<n>] [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
-| `send diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
-| `hold diagtool sctp.data sid=<n> [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
+| `send diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
+| `hold diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
-| `send diagtool sctp.reconfig out_reset sids=<n>,… last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
+| `send diagtool sctp.reconfig out_reset [sids=<n>,…] last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
 | `stop diagtool sctp.sack` | do not acknowledge anything from now on |
-| `delay diagtool sctp.sack by=<time>` | acknowledge new data later from now on. For the sender, this is like a slower network and raises its RTO |
-| `delay diagtool sctp.sack until=rtx` | from now on, only acknowledge data that has been retransmitted. This is like a lost first packet, but does not depend on a time |
+| `delay diagtool sctp.sack by=<time>` | delay acknowledgements by this time |
+| `delay diagtool sctp.sack until=rtx` | send a SACK only when a packet repeats data and contains no new data |
 | `resume diagtool sctp.sack` | acknowledge immediately again, including what has arrived in the meantime. Only below `stop` or `delay`, because every test starts like this |
 | `send diagtool sctp.sack cum_tsn=<name>.tsn` | send one SACK that acknowledges everything up to this message of the testobject, but nothing after it, see below. Only below `stop diagtool sctp.sack` |
 | `drop diagtool sctp.data of=<name>[,<name>]` | treat the first transmission of these messages of the testobject as lost. The acknowledgements report the gap |
@@ -127,10 +135,10 @@ check   testobj   no sctp.message of=old     # what this condition means
 | `observe diagtool until=sctp.heartbeat [path=<n>]` | observe until the testobject sends a HEARTBEAT, so it was idle |
 | `observe diagtool until=sctp.data of=<name>` | observe until this message arrives at the diagtool |
 | `observe diagtool for=<time>` | observe for this time |
-| `send testobj sctp.message sid=<n> [size=<n>] [count=<n> [each=sctp.dry]] as <name>` | send messages, with `each=sctp.dry` one after the other has been acknowledged. `size` is possible in the next two lines as well |
-| `send testobj sctp.message sid=<n> max_rtx=<n> [count=<n>] as <name>` | send messages that are abandoned instead of being retransmitted more often than this (partial reliability) |
-| `send testobj sctp.message sid=<n> max_lifetime=<time> [count=<n>] as <name>` | send messages that are abandoned when this time has passed since the application sent them (partial reliability) |
-| `flood testobj sctp.message sid=<n> as <name> until=<sync>` | send without a break until the diagtool arrives at this sync point further down. The testobject cannot do anything else until then |
+| `send testobj sctp.message [sid=<n>] [size=<n>] [count=<n> [each=sctp.dry]] as <name>` | send messages, with `each=sctp.dry` one after the other has been acknowledged. `size` is possible in the next two lines as well |
+| `send testobj sctp.message [sid=<n>] max_rtx=<n> [count=<n>] as <name>` | send messages that are abandoned instead of being retransmitted more often than this (partial reliability) |
+| `send testobj sctp.message [sid=<n>] max_lifetime=<time> [count=<n>] as <name>` | send messages that are abandoned when this time has passed since the application sent them (partial reliability) |
+| `flood testobj sctp.message [sid=<n>] as <name> until=<sync>` | send without a break until the diagtool arrives at this sync point further down. The testobject cannot do anything else until then |
 | `wait testobj sctp.dry` | wait until everything has been acknowledged |
 | `wait testobj sctp.message of=<name>` | wait until the application has received a message. From here on, the testobject only reports messages and cannot send anything else |
 | `wait testobj sctp.send_failed` | wait until the implementation has reported that it has abandoned a message |
@@ -150,18 +158,22 @@ without `check` always ends with `NOT REPRODUCED`.
 A `check` never waits. It evaluates what has happened up to its line. The second column says
 which line is needed above it, see the next section.
 
+For `rtx` and `unack`, replace `<op>` with `=`, `!=`, `<`, `<=`, `>` or `>=` and `<n>` with a
+nonnegative integer. These operators compare counts. The rules for stream IDs, paths,
+names and sequence numbers stay the same.
+
 | Condition | Needs | True if |
 |---|---|---|
 | `check diagtool no sctp.data of=<name>` | `observe diagtool until=sctp.heartbeat` | the message was not sent |
 | `check diagtool no sctp.data rtx of=<name>` | `observe diagtool until=sctp.heartbeat` | the message was not retransmitted |
-| `check diagtool sctp.data rtx[>=<n>] of=<name>` | `observe diagtool until=sctp.heartbeat` | the opposite: the message was retransmitted, with a number at least this often |
+| `check diagtool sctp.data rtx[<op><n>] of=<name>` | `observe diagtool until=sctp.heartbeat` | the number of retransmissions matches the comparison |
 | `check diagtool no sctp.forward_tsn of=<name>` | `observe diagtool for=<time>` | the implementation under test has not skipped the abandoned message, although there was time for it |
 | `check diagtool no sctp.sack` | `observe diagtool for=<time>` | the last message of the diagtool was not answered with a SACK |
 | `check testobj no sctp.message of=<name>` | `observe testobj until=…` or `observe diagtool for=<time>` | the application has not received the message |
 | `check testobj crash` | any `observe` | the testobject has crashed |
 | `check diagtool sctp.reconfig_resp req=<reset>.seq result=performed\|in_progress` | `wait diagtool sctp.reconfig_resp` without `result` | the stream reset was answered like this |
 | `check diagtool sctp.forward_tsn of=<name> ssn!=<name>.ssn` | `wait diagtool sctp.forward_tsn` | the implementation under test has skipped the abandoned message, but has not reported its sequence number (SSN) |
-| `check testobj sctp.status unack>=1` | `sync` | the implementation under test reports unacknowledged data |
+| `check testobj sctp.status unack<op><n>` | `sync` | the reported number of unacknowledged DATA chunks matches the comparison |
 
 ## Wait or observe
 
@@ -201,18 +213,30 @@ for the time set with `sctp.heartbeat`. If it comes, the implementation was idle
 `5*sctp.rto` has proven itself. Only a HEARTBEAT that arrives after the start of `observe`
 counts.
 
-- `check diagtool no sctp.data` without `rtx` requires a `sync` directly above `observe`, after
-  the line that sends the message.
-- With `rtx`, `wait diagtool sctp.data of=<name>` is required above.
-- `check diagtool sctp.data rtx` is for a retransmission that must not happen. If every
-  correct implementation retransmits the message, use `wait diagtool sctp.data of=<name>
-  rtx>=1` instead. There is no such condition without `rtx`. For a message that has to
-  arrive, use `wait diagtool sctp.data of=<name>`.
-- `rtx>=2` is for a message that has to be retransmitted once, but not again. This needs
-  `wait diagtool sctp.data of=<name> rtx>=1` above `observe`, which waits for the correct
-  retransmission. The number in `wait` is always one less than in `check`: if two
-  retransmissions are correct, it is `rtx>=2` in `wait` and `rtx>=3` in `check`. `rtx` without
-  a number is the same as `rtx>=1`.
+`check diagtool no sctp.data` without `rtx` requires a `sync` directly above `observe`, after
+the line that sends the message.
+
+**Counting retransmissions.** Before checking `rtx`, wait for the message with
+`wait diagtool sctp.data of=<name>`. The original transmission counts as zero.
+All retransmissions count, including those before `observe`. For a fragmented message,
+count retransmissions of the first fragment.
+
+- In `wait`, only `rtx>=<n>` with a positive number is allowed. Use it for retransmissions
+  that have to happen for the test to continue.
+- In `check`, plain `rtx` means `rtx>=1`. The form `no sctp.data rtx` means `rtx=0`.
+- Before checking `rtx>=n` for `n` greater than 1, wait for at least `n - 1` retransmissions.
+  This puts the HEARTBEAT after the expected retransmissions. For example, both `rtx>=2`
+  and `rtx>1` require a prior wait for at least one retransmission.
+
+```
+wait    diagtool  sctp.data of=lost rtx>=1
+observe diagtool  until=sctp.heartbeat
+check   diagtool  sctp.data rtx=2 of=lost   # The message was retransmitted exactly twice.
+```
+
+With `rtx>=2`, the second retransmission settles the question. With `rtx=2`, the diagtool
+has to keep watching. A third retransmission makes the condition false immediately.
+Only the HEARTBEAT can confirm that there were exactly two.
 
 **Until a message or the end of the association.** `check testobj no sctp.message` needs one
 of these lines:
@@ -285,9 +309,17 @@ check   diagtool  no sctp.sack   # the last message was not answered
 
 **The last line.** Nothing can follow these two conditions:
 
-- `check testobj sctp.status` needs a `sync` directly above it, so that the moment of the
-  question is defined.
+- `check testobj sctp.status` must come directly after `sync` to fix the time of the reading.
 - `check testobj crash`, because the testobject is gone.
+
+```
+sync    measured
+check   testobj   sctp.status unack=0   # All DATA chunks are acknowledged.
+```
+
+`unack` is the count reported by the implementation. A fragmented message can account
+for several DATA chunks. In dcsctp the count can also include chunks still waiting to
+be sent.
 
 **Crashes.** `check testobj crash` works with every `observe`. Without the bug, the event behind
 `until=` ends it. This has to be an event that every correct implementation reaches, and only
@@ -361,6 +393,24 @@ setup   diagtool  sctp.init ext=forward_tsn,idata streams=4
   shows their real names, the number of the message (MID) and of the fragment (FSN).
 - Only the testobject can send messages. The diagtool does not know how to send I-DATA.
 - There is no SSN, so `ssn!=` is not possible.
+
+**Delaying SACKs.** Both forms of `delay` apply to subsequent packets until another
+`delay`, `stop` or `resume` changes the rule. The self test `acknowledged` uses both.
+First it waits for retransmitted data before acknowledging it. Then it delays each
+acknowledgement by a quarter of the configured RTO.
+
+```
+delay   diagtool  sctp.sack until=rtx
+send    testobj   sctp.message count=3 each=sctp.dry as repeated
+sync    all_repeated
+
+delay   diagtool  sctp.sack by=sctp.rto/4
+send    testobj   sctp.message count=3 each=sctp.dry as delayed
+sync    all_delayed
+resume  diagtool  sctp.sack
+```
+
+To hold back a single outgoing message and send it later, use `hold` and `release`.
 
 **A single SACK.** `send diagtool sctp.sack` is like a SACK that was sent earlier and arrives
 late. After it, the sender only knows that a part of its messages has arrived:

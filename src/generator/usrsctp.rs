@@ -337,7 +337,7 @@ fn testobject_code(action: &Action, parts: &mut CParts) -> Vec<String> {
         }
         Action::WaitAcknowledged => "wait_until_acknowledged(assoc);".to_owned(),
         Action::Sync(name) => format!("sync_with_diagtool(\"{name}\");"),
-        Action::CheckUnacknowledged => "report_status(assoc);".to_owned(),
+        Action::CheckUnacknowledged(_) => "report_status(assoc);".to_owned(),
         _ => return Vec::new(),
     };
     vec![line]

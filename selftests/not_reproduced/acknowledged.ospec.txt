@@ -14,23 +14,23 @@ setup   testobj   sctp.nodelay=on
 # Small, so that not much has to be acknowledged after the flood.
 setup   testobj   sctp.sndbuf=64K
 
-setup   diagtool  sctp.init streams=1
+setup   diagtool  sctp.init
 connect diagtool
 
 # Fewer messages than it takes to consider the path inactive.
 delay   diagtool  sctp.sack until=rtx
-send    testobj   sctp.message sid=0 count=3 each=sctp.dry as repeated
+send    testobj   sctp.message count=3 each=sctp.dry as repeated
 sync    all_repeated
 
 delay   diagtool  sctp.sack by=sctp.rto/4
-send    testobj   sctp.message sid=0 count=3 each=sctp.dry as delayed
+send    testobj   sctp.message count=3 each=sctp.dry as delayed
 sync    all_delayed
 
 resume  diagtool  sctp.sack log=off
-flood   testobj   sctp.message sid=0 as load until=load_ends
+flood   testobj   sctp.message as load until=load_ends
 wait    diagtool  sctp.data of=load log=off
 sync    load_ends log=off
 
 wait    testobj   sctp.dry
 sync    all_acknowledged log=off
-check   testobj   sctp.status unack>=1   # something is still unacknowledged
+check   testobj   sctp.status unack!=0   # something is still unacknowledged

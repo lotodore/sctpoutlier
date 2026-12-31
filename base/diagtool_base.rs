@@ -1135,24 +1135,23 @@ impl Diagtool {
     }
 
 //# if fragments
-    /// Whether the first fragment of a message has been retransmitted at least `times` times
-    /// so far. `last_tsn` is the TSN of its last fragment, as returned by `wait_message`.
-    pub fn was_retransmitted(&self, last_tsn: u32, times: usize) -> bool {
+    /// Counts repeats of the first fragment. The message is known by its last TSN.
+    pub fn retransmissions(&self, last_tsn: u32) -> u64 {
         let first_tsn = self.first_tsn(last_tsn);
         let chunks = self.received.iter().filter(|c| c.is_first_fragment());
         let copies = chunks.filter(|c| Ok(c.tsn()) == first_tsn).count();
-        copies > times // because the original counts as well
+        copies.saturating_sub(1) as u64 // exclude the original
     }
 //# else
-    /// Whether the DATA with this TSN has been retransmitted at least `times` times so far.
-    pub fn was_retransmitted(&self, tsn: u32, times: usize) -> bool {
+    /// Counts repeats of the DATA with this TSN.
+    pub fn retransmissions(&self, tsn: u32) -> u64 {
         let chunks = self.received.iter();
 //# if idata
         let copies = chunks.filter(|c| c.kind == I_DATA && c.tsn() == tsn).count();
 //# else
         let copies = chunks.filter(|c| c.kind == DATA && c.tsn() == tsn).count();
 //# end
-        copies > times // because the original counts as well
+        copies.saturating_sub(1) as u64 // exclude the original
     }
 //# end
 
@@ -1182,6 +1181,23 @@ impl Diagtool {
             }
         }
         found.ok_or(format!("timeout, no report {starts:?}"))
+    }
+
+    /// Reads the number of unacknowledged DATA chunks after the last sync point.
+    pub fn unacknowledged(&mut self) -> Result<u64, String> {
+        let report = self.wait_report(&["status"])?;
+        let mut fields = report.split_ascii_whitespace();
+        let kind = fields.next();
+        let mut counts = fields.filter_map(|field| field.strip_prefix("unacknowledged="));
+        if kind == Some("status")
+            && let Some(value) = counts.next()
+            && counts.next().is_none()
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(count) = value.parse()
+        {
+            return Ok(count);
+        }
+        Err(format!("invalid status report: {report}"))
     }
 
     /// Continues when the testobject has arrived at the same point. This way

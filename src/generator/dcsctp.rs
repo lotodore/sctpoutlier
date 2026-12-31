@@ -244,7 +244,7 @@ fn testobject_code(action: &Action, parts: &mut Parts) -> Vec<String> {
         Action::WaitAcknowledged => "testobject.wait_until_acknowledged()?;".to_owned(),
         Action::WaitAbandoned => "testobject.wait_until_abandoned()?;".to_owned(),
         Action::Sync(name) => format!("testobject.sync_with_diagtool(\"{name}\")?;"),
-        Action::CheckUnacknowledged => "testobject.report_status()?;".to_owned(),
+        Action::CheckUnacknowledged(_) => "testobject.report_status()?;".to_owned(),
         _ => return Vec::new(),
     };
     vec![line]
