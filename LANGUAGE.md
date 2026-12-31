@@ -91,8 +91,8 @@ check   testobj   no sctp.message of=old     # what this condition means
 
 ## Statements
 
-**Streams.** Every test needs `setup diagtool sctp.init`. It sets up one stream in each
-direction by default. Set `streams` to a number from 1 to 65535. For example,
+**Streams.** Every test needs `setup diagtool sctp.init`. The default is `streams=1`
+(one stream in each direction). Valid values range from 1 to 65535. For example,
 `setup diagtool sctp.init ext=reconfig` enables resets on a single stream.
 
 With one stream, you can leave out `sid=0` on either side, also in `hold` and `flood`.
@@ -110,7 +110,7 @@ list `sids` wherever the table shows it. Stream IDs start at 0 and end at `strea
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
 | `setup testobj sctp.rcvbuf=5K` | size of the receive buffer, written in the same way, at least 1500 bytes. Without it, the default of the implementation |
 | `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
-| `setup diagtool sctp.init [streams=<n>] [ext=<name>,…] [addrs=…]` | contents of the INIT. The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
+| `setup diagtool sctp.init [streams=<n>] [ext=<name>,…] [addrs=…]` | contents of the INIT. The default is `streams=1` (one stream in each direction). The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
 | `send diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
 | `hold diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
