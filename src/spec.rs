@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -26,6 +27,8 @@ use crate::converter::{Line, lines};
 
 pub const DSL_VERSION: u32 = 2;
 
+/// Maximum number of runs per test, both in the header and on the command line.
+const MAX_REPEAT: u32 = 100_000;
 /// Names become identifiers and message texts. The limit keeps lines short.
 const MAX_NAME_LENGTH: usize = 20;
 /// More streams in one reset would not fit into one line of the generated code.
@@ -131,6 +134,10 @@ pub struct Spec {
     pub link: Option<String>,
     /// A version of `stack` with the bug.
     affected: Option<Version>,
+    // For external scripts only. Keep these in the comparison before and after `unify`.
+    fixed: Option<Version>,
+    flags: Vec<Flag>,
+    repeat: Option<NonZeroU32>,
     /// The stack of the default testobject, the one the test was made for. The test
     /// can also be run with a different one.
     pub stack: Stack,
@@ -157,12 +164,12 @@ impl Version {
         }
         ensure!(
             stack != Stack::Cppdcsctp,
-            "`affected {text}`: expected a commit ID of WebRTC with 40 digits, there are no releases"
+            "expected a commit ID of WebRTC with 40 digits, there are no releases"
         );
         let is_number = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
         ensure!(
             text.contains('.') && text.split('.').all(is_number),
-            "`affected {text}`: expected a release such as `0.1.18` or a commit ID with 40 digits"
+            "expected a release such as `0.1.18` or a commit ID with 40 digits"
         );
         Ok(Self::Release(text.to_owned()))
     }
@@ -175,6 +182,32 @@ impl fmt::Display for Version {
             Self::Commit(id) => write!(f, "commit {id}"),
         }
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum Flag {
+    Race,
+}
+
+fn parse_flags(text: &str) -> Result<Vec<Flag>> {
+    ensure!(!text.is_empty(), "`flags` needs at least one flag");
+    let mut flags = Vec::new();
+    for name in text.split_ascii_whitespace() {
+        let flag = match name {
+            "race" => Flag::Race,
+            _ => bail!("unknown flag `{name}`, expected `race`"),
+        };
+        ensure!(!flags.contains(&flag), "flag `{name}` occurs twice");
+        flags.push(flag);
+    }
+    Ok(flags)
+}
+
+pub fn parse_repeat(text: &str) -> Result<NonZeroU32> {
+    text.parse::<NonZeroU32>()
+        .ok()
+        .filter(|count| count.get() <= MAX_REPEAT)
+        .with_context(|| format!("expected an integer from 1 to {MAX_REPEAT}, got `{text}`"))
 }
 
 /// Text of a comment, one string per paragraph and without line breaks.
@@ -548,11 +581,13 @@ impl Spec {
         check_characters(lines)?;
         let mut lines = lines.iter().peekable();
         let mut next_header = |keyword: &str| {
-            let line = lines.next_if(|line| header(keyword, &line.text).is_some())?;
-            header(keyword, &line.text)
+            let line = *lines.peek()?;
+            let value = header(keyword, &line.text)?;
+            lines.next();
+            Some((line.number, value))
         };
 
-        let version = next_header("sctpoutlier")
+        let (_, version) = next_header("sctpoutlier")
             .with_context(|| format!("line 1: expected `sctpoutlier {DSL_VERSION}`"))?;
         ensure!(
             !version.parse::<u32>().is_ok_and(|v| v > DSL_VERSION),
@@ -562,23 +597,52 @@ impl Spec {
             version.parse() == Ok(DSL_VERSION),
             "DSL version {version} is not supported, expected {DSL_VERSION}"
         );
-        let name = next_header("test").context("line 2: expected `test <name>`")?;
+        let (_, name) = next_header("test").context("line 2: expected `test <name>`")?;
         ensure!(
             word(name).is_ok_and(|(rest, _)| rest.is_empty()) && !name.contains('.'),
             "`{name}` is not a valid name"
         );
-        let title = next_header("title").context("line 3: expected `title <text>`")?;
+        let (_, title) = next_header("title").context("line 3: expected `title <text>`")?;
         ensure!(!title.is_empty(), "the title is empty");
-        let authors = next_header("authors");
+        let authors = next_header("authors").map(|(_, text)| text);
         ensure!(authors != Some(""), "`authors` is empty");
-        let link = next_header("link");
+        let link = next_header("link").map(|(_, text)| text);
         let affected = next_header("affected");
-        let stack = next_header("testobj").context(
-            "the header must end with `testobj usrsctp`, `testobj dcsctp` or `testobj cppdcsctp`",
-        )?;
+        let fixed = next_header("fixed");
+        let flags = next_header("flags")
+            .map(|(line, text)| parse_flags(text).with_context(|| format!("line {line}")))
+            .transpose()?
+            .unwrap_or_default();
+        let repeat = next_header("repeat")
+            .map(|(line, text)| {
+                parse_repeat(text).with_context(|| format!("line {line}: `repeat`"))
+            })
+            .transpose()?;
+        let Some((_, stack)) = next_header("testobj") else {
+            if let Some(Line { number, text }) = lines.peek() {
+                let key = text.split(' ').next().unwrap_or_default();
+                if matches!(key, "affected" | "fixed" | "flags" | "repeat") {
+                    ensure!(text != key, "line {number}: `{key}` needs a value");
+                    bail!(
+                        "line {number}: `{key}` is repeated or out of order. Use `affected`, `fixed`, `flags` and `repeat` at most once in this order"
+                    );
+                }
+            }
+            bail!(
+                "the header must end with `testobj usrsctp`, `testobj dcsctp` or `testobj cppdcsctp`"
+            );
+        };
         let stack = Stack::from_str(stack).map_err(anyhow::Error::msg)?;
-        let affected = affected.map(|text| Version::parse(text, stack));
-        let affected = affected.transpose()?;
+        let version = |key: &str, value: Option<(usize, &str)>| {
+            value
+                .map(|(line, text)| {
+                    Version::parse(text, stack)
+                        .with_context(|| format!("line {line}: `{key} {text}`"))
+                })
+                .transpose()
+        };
+        let affected = version("affected", affected)?;
+        let fixed = version("fixed", fixed)?;
 
         let mut description = Paragraphs::new();
         let mut steps = Vec::new();
@@ -635,6 +699,9 @@ impl Spec {
             authors: authors.map(str::to_owned),
             link: link.map(str::to_owned),
             affected,
+            fixed,
+            flags,
+            repeat,
             stack,
             addresses: state.addresses,
             description,
@@ -2412,17 +2479,19 @@ mod tests {
         assert!(parse("authors \n").is_err());
     }
 
+    fn with_metadata(fields: &str, stack: Stack) -> Result<Spec, String> {
+        let header = HEADER.replace("testobj dcsctp", &format!("{fields}testobj {stack}"));
+        Spec::parse(&format!("{header}{SETUP}")).map_err(|error| format!("{error:#}"))
+    }
+
     #[test]
-    fn knows_the_affected_version() {
-        let parse = |version: &str, stack: &str| {
-            let header = format!("affected {version}\ntestobj {stack}\n");
-            let header = HEADER.replace("testobj dcsctp\n", &header);
-            Spec::parse(&format!("{header}{SETUP}")).map_err(|error| format!("{error:#}"))
-        };
+    fn checks_affected_and_fixed_against_the_same_version_rules() {
         let commit = "47da144588680d084d8b3774320d5ac791fbf2be";
+        let fix = "1234567890abcdef1234567890abcdef12345678";
         for stack in Stack::ALL {
-            let spec = parse(commit, &stack.to_string()).unwrap();
+            let spec = with_metadata(&format!("affected {commit}\nfixed {fix}\n"), stack).unwrap();
             let expected = Version::Commit(commit.to_owned());
+            assert_eq!(spec.fixed, Some(Version::Commit(fix.to_owned())));
             assert_eq!(spec.affected(stack), Some(&expected));
             let others = Stack::ALL.into_iter().filter(|other| *other != stack);
             assert!(
@@ -2431,15 +2500,74 @@ mod tests {
                     .all(|other| spec.affected(other).is_none())
             );
         }
-        let spec = parse("0.9.5.0", "usrsctp").unwrap();
+        let spec = with_metadata("affected 0.9.5.0\n", Stack::Usrsctp).unwrap();
         let expected = Version::Release("0.9.5.0".to_owned());
         assert_eq!(spec.affected(Stack::Usrsctp), Some(&expected));
-        for wrong in ["", "47da144", "master", "v0.1.18", "0.1.", "118"] {
-            let error = parse(wrong, "dcsctp").unwrap_err();
-            assert!(error.contains("expected a release"), "{wrong}: {error}");
+        let upper = commit.to_uppercase();
+        for field in ["affected", "fixed"] {
+            for wrong in ["", "47da144", "master", "v0.1.18", "0.1.", "118", &upper] {
+                let error =
+                    with_metadata(&format!("{field} {wrong}\n"), Stack::Dcsctp).unwrap_err();
+                assert!(error.contains("expected a release"), "{wrong}: {error}");
+                assert!(error.contains(&format!("line 4: `{field} ")), "{error}");
+            }
+            let error = with_metadata(&format!("{field} 0.1.18\n"), Stack::Cppdcsctp).unwrap_err();
+            assert!(error.contains("there are no releases"), "{error}");
         }
-        let error = parse("0.1.18", "cppdcsctp").unwrap_err();
-        assert!(error.contains("there are no releases"), "{error}");
+    }
+
+    #[test]
+    fn accepts_each_combination_of_optional_metadata() {
+        for fixed in ["", "fixed 1.2.3\n"] {
+            for flags in ["", "flags race\n"] {
+                for count in [None, Some(1), Some(100), Some(100_000)] {
+                    let repeat = count.map(|n| format!("repeat {n}\n")).unwrap_or_default();
+                    let fields = format!("{fixed}{flags}{repeat}");
+                    let spec = with_metadata(&fields, Stack::Usrsctp).unwrap();
+                    let version = (!fixed.is_empty()).then(|| Version::Release("1.2.3".into()));
+                    assert_eq!(spec.fixed, version);
+                    assert_eq!(spec.flags.contains(&Flag::Race), !flags.is_empty());
+                    assert_eq!(spec.repeat.map(NonZeroU32::get), count);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_metadata_on_the_offending_line() {
+        for (fields, reason) in [
+            ("flags", "needs a value"),
+            ("flags   ", "at least one flag"),
+            ("flags race  race", "occurs twice"),
+            ("flags race unknown", "unknown flag `unknown`"),
+            ("flags race,race", "unknown flag"),
+            ("repeat", "needs a value"),
+            ("repeat abc", "integer"),
+            ("repeat 0", "1 to 100000"),
+            ("repeat 100001", "1 to 100000"),
+            ("repeat 4294967296", "1 to 100000"),
+            ("repeat -1", "integer"),
+            ("repeat 1.5", "integer"),
+            ("repeat 1 2", "integer"),
+        ] {
+            let error = with_metadata(&format!("{fields}\n"), Stack::Dcsctp).unwrap_err();
+            assert!(
+                error.starts_with("line 4:") && error.contains(reason),
+                "{error}"
+            );
+        }
+        for field in ["fixed 1.2", "flags race", "repeat 2"] {
+            let error = with_metadata(&format!("{field}\n{field}\n"), Stack::Dcsctp).unwrap_err();
+            assert!(
+                error.starts_with("line 5:") && error.contains("repeated"),
+                "{error}"
+            );
+        }
+        let error = with_metadata("repeat 2\nfixed 1.2\n", Stack::Dcsctp).unwrap_err();
+        assert!(
+            error.starts_with("line 5:") && error.contains("order"),
+            "{error}"
+        );
     }
 
     #[test]

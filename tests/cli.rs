@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Check diagnostics at the command line, including their destination and frequency.
+//! Check the command line, including the destination and frequency of diagnostics.
 
 use std::fs;
 use std::path::Path;
@@ -25,6 +25,44 @@ fn warns_once_for_a_test_without_checks() {
     assert!(!stdout.contains("warning"));
     assert_eq!(stderr.matches("warning:").count(), 1);
     assert!(stderr.contains(file) && stderr.contains("NOT REPRODUCED"));
+}
+
+#[test]
+fn repeat_rejects_invalid_counts_before_loading_tests() {
+    for value in ["0", "100001", "-1", "1.5", "4294967296"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-outlier"))
+            .args(["run", "demo", "--repeat", value])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("--repeat") && error.contains("1 to 100000"),
+            "{error}"
+        );
+        assert!(error.contains(&format!("`{value}`")), "{error}");
+    }
+}
+
+#[test]
+fn unify_preserves_optional_metadata_and_check_hashes_the_whole_file() {
+    use sha2::{Digest, Sha256};
+
+    let dir = std::env::temp_dir().join(format!("sctpoutlier-metadata-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = "demo.ospec.txt";
+    let expected = "sctpoutlier 2\ntest    demo\ntitle   Demo\n\
+                    fixed   1.2.3\nflags   race\nrepeat  50\ntestobj usrsctp\n\n\
+                    setup   testobj   role=server\nsetup   diagtool  sctp.init\nconnect diagtool\n";
+    let input = expected.replace("   ", " ").replace("  ", " ");
+    fs::write(dir.join(file), input).unwrap();
+    for _ in 0..2 {
+        outlier(&dir, &["unify", file]);
+        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), expected);
+    }
+    let (stdout, _) = outlier(&dir, &["check", file]);
+    assert!(stdout.contains(&format!("sha256   {:x}", Sha256::digest(expected))));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

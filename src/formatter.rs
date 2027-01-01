@@ -6,13 +6,16 @@
 use crate::converter::Line;
 use crate::spec::{Item, header, line};
 
-const HEADER_KEYWORDS: [&str; 7] = [
+const HEADER_KEYWORDS: [&str; 10] = [
     "sctpoutlier",
     "test",
     "title",
     "authors",
     "link",
     "affected",
+    "fixed",
+    "flags",
+    "repeat",
     "testobj",
 ];
 
@@ -109,6 +112,9 @@ mod tests {
                     title A  title  \n\
                     authors  Jane Doe\n\
                     affected 0.1.18\n\
+                    fixed   0.1.19\n\
+                    flags race\n\
+                    repeat 50\n\
                     testobj dcsctp\n\n\n\
                     #  What the test shows. \n\n\
                     setup testobj role = server\n\
@@ -125,6 +131,9 @@ test     demo
 title    A  title
 authors  Jane Doe
 affected 0.1.18
+fixed    0.1.19
+flags    race
+repeat   50
 testobj  dcsctp
 
 #  What the test shows.

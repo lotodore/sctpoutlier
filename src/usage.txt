@@ -17,7 +17,7 @@ Usage: cargo outlier <command>
         --cppdcsctp <directory> location of cppdcsctp, see tools/build-cppdcsctp.sh
         --dry-run               only print the commands
   run <test>... | --all         run a test that has been built
-        --repeat <n>            number of runs, default 1
+        --repeat <n>            runs per test, 1 to 100000 (default 1)
         --expect reproduced     exit code 0 if the bug occurs at least once (default)
         --expect fixed          exit code 0 if the bug does not occur
   clean <test>...               delete programs and logs of a test, also those of

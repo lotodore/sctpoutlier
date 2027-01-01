@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use lexopt::prelude::*;
 
 use builder::Test;
@@ -58,7 +58,11 @@ fn execute() -> Result<ExitCode> {
             Long("dcsctp") => options.dcsctp = Some(PathBuf::from(args.value()?)),
             Long("cppdcsctp") => options.cppdcsctp = Some(PathBuf::from(args.value()?)),
             Long("testobj") => stack = Some(args.value()?.parse::<Stack>()?),
-            Long("repeat") => repeat = args.value()?.parse()?,
+            Long("repeat") => {
+                repeat = spec::parse_repeat(&args.value()?.string()?)
+                    .context("--repeat")?
+                    .get();
+            }
             Long("expect") => expect = args.value()?.parse()?,
             Short('h') | Long("help") => {
                 println!("{usage}");
@@ -110,7 +114,6 @@ fn execute() -> Result<ExitCode> {
         }
         Some("run") => {
             ensure!(!names.is_empty(), "run needs the name of a test\n\n{usage}");
-            ensure!(repeat > 0, "--repeat must be at least 1");
             let mut worst = 0;
             for name in &names {
                 let code = runner::run(&Test::load(name, stack)?, repeat, expect)?;

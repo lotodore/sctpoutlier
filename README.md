@@ -59,8 +59,9 @@ code and builds both programs.
 `cargo outlier language` prints the [language reference](LANGUAGE.md).
 [CODEGEN.md](CODEGEN.md) explains how to add a statement or an implementation.
 
-`run` starts both programs once. Add `--repeat 100` to run a test 100 times, each time
-with fresh processes. The first error ends the series. The summary counts each result.
+`run` starts both programs once by default. Use `--repeat <n>` to run each test
+1 to 100000 times, for example `--repeat 100` for a race condition. Each run starts
+fresh processes. The first error ends the series. The summary counts each result.
 `generated/testlog/` keeps the first log for each outcome.
 
 By default, `run` exits with code 0 if the test reports `REPRODUCED` at least once.
