@@ -106,13 +106,13 @@ list `sids` wherever the table shows it. Stream IDs start at 0 and end at `strea
 | `setup testobj sctp.rto=<time>` | retransmission timeout (RTO), used as initial value, minimum and maximum |
 | `setup testobj sctp.heartbeat=<time>` | send a HEARTBEAT after this time without sending anything else |
 | `setup testobj sctp.nodelay=on` | no Nagle algorithm. dcsctp has none |
-| `setup testobj sctp.interleaving=on` | message interleaving (RFC 8260), see below. Only together with `idata` in `ext` |
+| `setup testobj sctp.interleaving=on` | enable [message interleaving](#message-interleaving) (RFC 8260). Requires `idata` in `ext` |
 | `setup testobj sctp.sndbuf=2M` | size of the send buffer in bytes, `K` or `M` |
 | `setup testobj sctp.rcvbuf=5K` | size of the receive buffer, written in the same way, at least 1500 bytes. Without it, the default of the implementation |
-| `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | addresses of the testobject, see below. Without it, one IPv4 address. Two addresses are only possible with usrsctp |
+| `setup testobj sctp.addrs=2\|ipv4,ipv6\|ipv6` | set the [addresses](#addresses) of the testobject. The default is one IPv4 address. Only usrsctp supports two addresses |
 | `setup diagtool sctp.init [streams=<n>] [ext=<name>,…] [addrs=…]` | contents of the INIT. The default is `streams=1` (one stream in each direction). The extensions are `reconfig` (stream resets), `forward_tsn` (abandoned messages) and `idata` (message interleaving). `addrs` has the same values as `sctp.addrs`, two addresses are announced |
 | `connect diagtool` | establish the association. All `setup` lines are above it |
-| `send diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a message, see below |
+| `send diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name> [path=<n>]` | send a DATA chunk. For `ssn`, see [Sequence numbers](#sequence-numbers). For `size`, see [Size of a message](#size-of-a-message). |
 | `hold diagtool sctp.data [sid=<n>] [ssn=<n>\|unordered=on] [size=<n>] as <name>` | assign the TSN of a message, but do not send it yet. Without a `release` afterwards, it stays lost |
 | `release diagtool <name> [path=<n>]` | send a message that was held back |
 | `send diagtool sctp.reconfig out_reset [sids=<n>,…] last_tsn=<name>.tsn as <reset>` | reset outgoing streams. `last_tsn` can also be a message that is still held back |
@@ -120,7 +120,7 @@ list `sids` wherever the table shows it. Stream IDs start at 0 and end at `strea
 | `delay diagtool sctp.sack by=<time>` | acknowledge new data later from now on. For the sender, this is like a slower network and raises its RTO |
 | `delay diagtool sctp.sack until=rtx` | from now on, only acknowledge data that has been retransmitted. This is like a lost first packet, but does not depend on a time |
 | `resume diagtool sctp.sack` | acknowledge immediately again, including what has arrived in the meantime. Only below `stop` or `delay`, because every test starts like this |
-| `send diagtool sctp.sack cum_tsn=<name>.tsn` | send one SACK that acknowledges everything up to this message of the testobject, but nothing after it, see below. Only below `stop diagtool sctp.sack` |
+| `send diagtool sctp.sack cum_tsn=<name>.tsn` | send [a single SACK](#a-single-sack) acknowledging all data up to and including this message. Requires `stop diagtool sctp.sack` first |
 | `drop diagtool sctp.data of=<name>[,<name>]` | treat the first transmission of these messages of the testobject as lost. The acknowledgements report the gap |
 | `stop diagtool path=<n>` | the path fails: everything that arrives there from now on is lost |
 | `resume diagtool path=<n>` | the path works again |
@@ -277,8 +277,10 @@ check   diagtool  no sctp.forward_tsn of=lost   # the peer was not told in time 
 
 ## Details
 
-**Unanswered messages.** `check diagtool no sctp.sack` is about the message the diagtool has
-sent last with `send` or `release`:
+### Unanswered messages
+
+`check diagtool no sctp.sack` refers to the last message the diagtool has sent with
+`send` or `release`.
 
 ```
 hold    diagtool  sctp.data sid=0 as missing
@@ -303,7 +305,9 @@ check   diagtool  no sctp.sack   # the last message was not answered
 - With two paths, both of them have to work from the message to the condition. Otherwise the
   SACK could be lost.
 
-**FORWARD-TSN.** Two conditions, with different rules for the message:
+### FORWARD-TSN
+
+The two conditions have different requirements for the message.
 
 - With `ssn!=`, it has to be the only one with `max_rtx` or `max_lifetime` and must be sent
   once, without `count=`: a FORWARD-TSN may skip several messages, but only contains the last
@@ -312,7 +316,9 @@ check   diagtool  no sctp.sack   # the last message was not answered
   could be acknowledged, and then no FORWARD-TSN is needed. Further messages of the test can
   have limits too. A FORWARD-TSN that only skips earlier messages does not count.
 
-**The last line.** Nothing can follow these two conditions:
+### The last line
+
+If you use either of these conditions, put it last.
 
 - `check testobj sctp.status` must come directly after `sync` to fix the time of the reading.
 - `check testobj crash`, because the testobject is gone.
@@ -326,7 +332,9 @@ check   testobj   sctp.status unack=0   # All DATA chunks are acknowledged.
 for several DATA chunks. In dcsctp the count can also include chunks still waiting to
 be sent.
 
-**Crashes.** `check testobj crash` works with every `observe`. Without the bug, the event behind
+### Crashes
+
+`check testobj crash` works with every `observe`. Without the bug, the event behind
 `until=` ends it. This has to be an event that every correct implementation reaches, and only
 after the point where the bug causes the crash:
 
@@ -347,18 +355,22 @@ before it ends on its own. If the control connection closes without such a repor
 crashed. A failed function call in the testobject is therefore an error of the test, not
 a crash. In all other tests, any unexpected end of the testobject is an error.
 
-**Sequence numbers.** The diagtool counts the messages on every stream itself, starting with
-SSN 0, and again after a reset of the stream.
+### Sequence numbers
 
-- `ssn=` sets the number of this message, the next ones continue from there.
+The diagtool counts messages separately on each stream. The stream sequence number
+(SSN) starts at 0 and is reset to 0 after a stream reset.
+
+- `ssn=` sets the number of this message. Subsequent ordered messages count from there.
 - `unordered=on` sends an unordered message. The receiver delivers it without waiting for
   others of the stream. It has a TSN, but no SSN, and does not count for the next ones.
 
-**Size of a message.** `size` is the length of the text in bytes. The text starts with the
+### Size of a message
+
+`size` is the length of the text in bytes. The text starts with the
 name and is filled up with dots, so `of=<name>` still finds the message. `size` cannot be
 less than the length of the name. A message of the diagtool has at most 1400 bytes, so that it
-fits into one packet. A message of the testobject can have up to 64K and is then sent in several
-fragments, see below.
+fits into one packet. The testobject can send messages of up to 64K, split into
+[fragments](#fragments) if needed.
 
 - In a test with `size`, the packet log shows `"fill1" length=1000` instead of the dots, and
   the testobject reports the length as well. A message with another length does not count as
@@ -366,7 +378,9 @@ fragments, see below.
 - With `size` for a message of the diagtool or with `sctp.rcvbuf`, the packet log also shows
   the free space in the receive buffer that the testobject announces (`a_rwnd`).
 
-**Fragments.** The implementation under test splits a message that does not fit into one packet:
+### Fragments
+
+The implementation under test splits a message that does not fit into one packet.
 
 ```
 setup   testobj   sctp.nodelay=on
@@ -384,8 +398,10 @@ wait    diagtool  sctp.data of=large
   larger message is never complete there, so do not wait for it.
 - `drop` and `path` cannot name such a message.
 
-**Message interleaving.** With it, fragments of messages on other streams can be sent between
-the fragments of a long message. Otherwise, all fragments of a message have consecutive TSNs.
+### Message interleaving
+
+With interleaving, the sender can send fragments on other streams between the fragments
+of a long message. Otherwise, all fragments of a message have consecutive TSNs.
 
 ```
 setup   testobj   sctp.interleaving=on
@@ -399,7 +415,9 @@ setup   diagtool  sctp.init ext=forward_tsn,idata streams=4
 - Only the testobject can send messages. The diagtool does not know how to send I-DATA.
 - There is no SSN, so `ssn!=` is not possible.
 
-**Delaying SACKs.** Both forms of `delay` apply to subsequent packets until another
+### Delaying SACKs
+
+Both forms of `delay` apply to subsequent packets until another
 `delay`, `stop` or `resume` changes the rule. The self test `acknowledged` uses both.
 First it waits for retransmitted data before acknowledging it. Then it delays each
 acknowledgement by a quarter of the configured RTO.
@@ -417,7 +435,9 @@ resume  diagtool  sctp.sack
 
 To hold back a single outgoing message and send it later, use `hold` and `release`.
 
-**A single SACK.** `send diagtool sctp.sack` is like a SACK that was sent earlier and arrives
+### A single SACK
+
+`send diagtool sctp.sack` is like a SACK that was sent earlier and arrives
 late. After it, the sender only knows that a part of its messages has arrived:
 
 ```
@@ -436,8 +456,9 @@ send    diagtool  sctp.sack cum_tsn=first.tsn
   what comes after this message.
 - `stop` stays in effect. A `resume` further down acknowledges the rest.
 
-**A full receive buffer.** Messages stay in the buffer as long as an earlier one on their stream
-is missing:
+### A full receive buffer
+
+Messages stay in the buffer as long as an earlier one on their stream is missing.
 
 ```
 setup   testobj   sctp.rcvbuf=5K
@@ -453,8 +474,9 @@ send    diagtool  sctp.data sid=0 size=1400 as fill1
 - When the buffer is full, dcsctp 0.1.18 also discards the message that is missing. A test in
   which it still has to arrive must leave some space.
 
-**Lost and abandoned messages.** `max_rtx` and `max_lifetime` need `ext=forward_tsn`. A
-message can only have one of them.
+### Lost and abandoned messages
+
+`max_rtx` and `max_lifetime` need `ext=forward_tsn`. A message can only have one of them.
 
 - `max_lifetime` is at least 1ms and less than one hour. An implementation does not react at
   the moment when the time is over, but when it would send or retransmit the message. With a
@@ -472,8 +494,9 @@ message can only have one of them.
   message. usrsctp then hands over all messages this way, so this cannot be combined with
   another `wait testobj` or with `each=sctp.dry`.
 
-**Addresses.** Both sides use the same addresses, so `sctp.addrs` and `addrs` need each
-other and have the same value:
+### Addresses
+
+Both sides use the same addresses. Set `sctp.addrs` and `addrs` to the same value.
 
 | Value | Path 1 | Path 2 | Available |
 |---|---|---|---|
@@ -486,8 +509,9 @@ Use `ipv4,ipv6` for two paths, unless both of them have to use IPv4. 127.0.0.2 h
 added again after every restart of the computer, also on Linux. The README of the test
 contains the command. The control connection always uses 127.0.0.1.
 
-**Several paths.** Path 1 connects the first addresses of both sides, path 2 the second
-ones.
+### Several paths
+
+Path 1 connects the first address on each side. Path 2 connects the second addresses.
 
 - `path` needs two addresses. Without it, the diagtool sends on path 1 and accepts
   messages on every path.

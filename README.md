@@ -30,56 +30,47 @@ cargo install --git https://github.com/lotodore/sctpoutlier sctpoutlier
 This installs `cargo outlier`. It works in every directory that contains `testspecs/`, and
 writes everything to `generated/`.
 
+## Run an example
+
+**A missing message on an ordered stream delays delivery**
+
+This self-test sends message `#1` and skips message `#0`.
+
+Save [undelivered.ospec.txt](selftests/reproduced/undelivered.ospec.txt) in a folder
+called `testspecs/`. Run these commands from the parent directory.
+
+```sh
+cargo outlier check testspecs/undelivered.ospec.txt
+cargo outlier build undelivered
+cargo outlier run undelivered
+```
+
+Look for `RESULT: REPRODUCED`. The sender receives a selective acknowledgement (`SACK`),
+but the application reads no message during the next second. On an ordered stream,
+SCTP implementations are expected to hold message `#1` while they wait for message `#0`.
+
 ## Commands
 
-[sctpoutlier-specs](https://github.com/lotodore/sctpoutlier-specs#write-your-own-test)
-explains how to write a test for an SCTP bug. A specification is a text file,
-`testspecs/<test>.ospec.txt`. Every test was made for one of the implementations, which is
-named in the header. This example only sends one message:
+To [write your own test](https://github.com/lotodore/sctpoutlier-specs#write-your-own-test),
+save the specification as `testspecs/<test>.ospec.txt`. Its header names the implementation
+to test. `check` validates the file. `build` takes the test name, generates any missing
+code and builds both programs.
 
-```
-sctpoutlier 2
-test    handshake
-title   Smoke test of the association setup and shutdown
-testobj dcsctp
+`cargo outlier language` prints the [language reference](LANGUAGE.md).
+[CODEGEN.md](CODEGEN.md) explains how to add a statement or an implementation.
 
-# The testobject accepts an association, receives one message and shuts the
-# association down properly.
+`run` starts both programs once. Add `--repeat 100` to run a test 100 times, each time
+with fresh processes. The first error ends the series. The summary counts each result.
+`generated/testlog/` keeps the first log for each outcome.
 
-setup   testobj   role=server
-
-setup   diagtool  sctp.init streams=1
-connect diagtool
-
-send    diagtool  sctp.data sid=0 as hello
-wait    testobj   sctp.message of=hello
-
-# End the association in the regular way, a handshake of three packets.
-close   diagtool  sctp.shutdown
-```
-
-```
-cargo outlier language
-cargo outlier check testspecs/handshake.ospec.txt
-cargo outlier build handshake
-cargo outlier run handshake --repeat 100
-```
-
-`language` describes the language, `check` finds mistakes, and `build` generates the code
-and builds it.
-[LANGUAGE.md](LANGUAGE.md) contains the same description of the language.
-[CODEGEN.md](CODEGEN.md) contains the rules for the generated code and explains how to
-add a statement or an implementation.
-
-`run` starts new processes for every run and prints a summary. The first error ends the
-series, because it would most likely occur in every further run. The logs of the first
-reproduced run, the first run without the bug and the error are kept in
-`generated/testlog/`. The exit code is 0 if the bug has occurred at least once, or with
-`--expect fixed` if it has never occurred. It is 1 if the expectation was not met and 2
-after an error.
+By default, `run` exits with code 0 if the test reports `REPRODUCED` at least once.
+With `--expect fixed`, it exits with code 0 if every run reports `NOT REPRODUCED`.
+An unmet expectation gives exit code 1. An error always gives exit code 2.
 
 `--testobj usrsctp`, `--testobj dcsctp` or `--testobj cppdcsctp` selects another
-implementation, as a cross-check. Nothing is expected to be reproduced there.
+implementation for a cross-check. A bug specific to one implementation should disappear
+on the others. The self-test above expects `REPRODUCED` on all three.
+
 `--usrsctp <prefix>`, `--dcsctp <directory>` and `--cppdcsctp <directory>` select another
 version of an implementation. If the header of a specification names a version with the bug
 (`affected`), `build` prints whether it has found the same one.
@@ -107,8 +98,8 @@ sh build-cppdcsctp.sh ~/cppdcsctp
 Everything is written to `~/cppdcsctp`. `build` needs this directory, `run` does not:
 
 ```
-cargo outlier build handshake --testobj cppdcsctp --cppdcsctp ~/cppdcsctp
-cargo outlier run handshake --testobj cppdcsctp
+cargo outlier build undelivered --testobj cppdcsctp --cppdcsctp ~/cppdcsctp
+cargo outlier run undelivered --testobj cppdcsctp
 ```
 
 Instead of `--cppdcsctp`, the environment variable `CPPDCSCTP_PREFIX` can contain the
