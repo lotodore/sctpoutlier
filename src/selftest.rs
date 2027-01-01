@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use anyhow::{Result, ensure};
 
 use crate::builder::{self, Options, Test};
-use crate::input::spec_files;
+use crate::input::get_spec_files;
 use crate::runner::{self, Outcome};
 use crate::spec::Stack;
 
@@ -109,7 +109,7 @@ type Expectation = (Test, Outcome);
 fn all_selftests(stack: Stack) -> Result<(Vec<Expectation>, Vec<Test>)> {
     let (mut tests, mut unsupported) = (Vec::new(), Vec::new());
     for (dir, expected) in SELFTESTS {
-        for file in spec_files(Path::new(dir))? {
+        for file in get_spec_files(Path::new(dir))? {
             let mut test = Test::load_file(&file, None, Path::new(ROOT))?;
             if test.select_stack(stack) {
                 tests.push((test, expected));

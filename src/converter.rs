@@ -63,7 +63,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::input::{LoadedSpec, spec_files};
+    use crate::input::{LoadedSpec, get_spec_files};
     use crate::spec::Spec;
 
     #[test]
@@ -83,8 +83,8 @@ mod tests {
         for version in 1..DSL_VERSION {
             let dir = format!("testdata/v{version}");
             let dir = Path::new(&dir);
-            let mut files = spec_files(dir).unwrap();
-            files.extend(spec_files(&dir.join("selftests")).unwrap());
+            let mut files = get_spec_files(dir).unwrap();
+            files.extend(get_spec_files(&dir.join("selftests")).unwrap());
             assert!(!files.is_empty());
             for file in files {
                 let loaded = LoadedSpec::load(&file).unwrap_or_else(|e| panic!("{e:#}"));

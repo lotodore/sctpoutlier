@@ -165,7 +165,7 @@ impl Test {
 pub fn check_all(dir: &Path) -> Result<()> {
     let root = dir.join(GENERATED);
     let mut expected = Vec::new();
-    for file in input::all_spec_files(dir)? {
+    for file in input::get_all_spec_files(dir)? {
         let test = Test::load_file(&file, None, &root)?;
         let files = test.expected_files();
         let changed = changed_files(&test.code(), &files)?;
@@ -202,7 +202,7 @@ pub fn check_all(dir: &Path) -> Result<()> {
 /// Converts a specification to the current version if necessary, and formats it. The code
 /// of the test is not generated again.
 pub fn unify(file: &Path, dry_run: bool) -> Result<()> {
-    let loaded = LoadedSpec::for_unify(file)?;
+    let loaded = LoadedSpec::load_for_unify(file)?;
     if dry_run {
         // Only the specification itself goes to the standard output.
         eprintln!("spec     {}", file.display());
@@ -781,7 +781,7 @@ mod tests {
             "selftests/reproduced",
             "selftests/not_reproduced",
         ] {
-            for file in input::spec_files(Path::new(dir)).unwrap() {
+            for file in input::get_spec_files(Path::new(dir)).unwrap() {
                 let mut test = Test::load_file(&file, None, Path::new(GENERATED)).unwrap();
                 for stack in Stack::ALL {
                     if !test.select_stack(stack) {

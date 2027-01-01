@@ -58,8 +58,10 @@ to `check`, `unify`, `generate`, `build`, `run` or `clean`. For a file called
 
 All six commands also accept `--all` in place of file paths. For example,
 `cargo outlier build --all` builds the tests specified by `testspecs/*.ospec.txt`.
-Run it from the directory containing `testspecs/`. The command processes files in
-file name order and skips subdirectories.
+Run it from the directory containing `testspecs/`. With `--all`, the commands process
+files in file name order and skip subdirectories and names starting with a dot.
+In order to check a hidden draft, pass its path explicitly, for example
+`cargo outlier check testspecs/.draft.ospec.txt`.
 
 `cargo outlier check <file>` checks the specification and prints its SHA-256 hash.
 `cargo outlier check --all` checks the specifications and compares `generated/testcode/`

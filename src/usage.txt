@@ -6,7 +6,9 @@ Choose either file paths or --all
              cargo outlier build draft.ospec.txt ../examples/demo
 
   --all      Process ./testspecs/*.ospec.txt in file name order.
-             Run from the parent of testspecs/. Subdirectories are skipped.
+             Run from the parent of testspecs/. Skip subdirectories and
+             file names starting with a dot. In order to include a hidden file,
+             pass its path explicitly instead of --all.
              cargo outlier build --all
 
 Commands

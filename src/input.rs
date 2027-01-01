@@ -35,7 +35,7 @@ impl LoadedSpec {
         Self::read(path, false)
     }
 
-    pub fn for_unify(path: &Path) -> Result<Self> {
+    pub fn load_for_unify(path: &Path) -> Result<Self> {
         Self::read(path, true)
     }
 
@@ -135,7 +135,7 @@ impl Selection {
     /// Keep the first spelling of each explicit path in command-line order.
     pub fn resolve(self) -> Result<Vec<PathBuf>> {
         let Self::Paths(mut files) = self else {
-            let files = all_spec_files(Path::new(""))?;
+            let files = get_all_spec_files(Path::new(""))?;
             ensure!(!files.is_empty(), "no specifications found in {TESTSPECS}/");
             return Ok(files);
         };
@@ -148,24 +148,54 @@ impl Selection {
 }
 
 /// Only `--all` looks for specifications in `testspecs/`.
-pub fn all_spec_files(root: &Path) -> Result<Vec<PathBuf>> {
+pub fn get_all_spec_files(root: &Path) -> Result<Vec<PathBuf>> {
     let testspecs = root.join(TESTSPECS);
     ensure!(
         testspecs.is_dir(),
         "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {SPECS}"
     );
-    spec_files(&testspecs)
+    get_spec_files(&testspecs)
 }
 
-/// All specifications in a directory, sorted by name.
-pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
+/// Specifications directly in a directory, sorted by name and excluding dotfiles.
+pub fn get_spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
-        let path = entry?.path();
-        if path.to_string_lossy().ends_with(SPEC_SUFFIX) && path.is_file() {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        // Do not consider files which are hidden on some OS.
+        if !name.starts_with('.') && name.ends_with(SPEC_SUFFIX) && path.is_file() {
             files.push(path);
         }
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_spec_files_skips_dotfiles_and_sorts_visible_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for name in [".draft.ospec.txt", ".ospec.txt", "._visible.ospec.txt"] {
+            fs::write(dir.join(name), "draft").unwrap();
+        }
+        assert!(get_spec_files(dir).unwrap().is_empty());
+
+        let nested = dir.join("nested.ospec.txt");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("skip.ospec.txt"), "").unwrap();
+        let first = dir.join("first.ospec.txt");
+        let visible = dir.join("visible.ospec.txt");
+        fs::write(&visible, "").unwrap();
+        fs::write(&first, "").unwrap();
+        assert_eq!(get_spec_files(dir).unwrap(), [first, visible]);
+    }
 }

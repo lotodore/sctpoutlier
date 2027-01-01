@@ -95,7 +95,7 @@ mod tests {
 
     use super::*;
     use crate::converter::lines;
-    use crate::input::spec_files;
+    use crate::input::get_spec_files;
     use crate::spec::Spec;
 
     fn format_text(text: &str) -> String {
@@ -156,7 +156,7 @@ check   testobj   sctp.status unack>=1   # x
             "selftests/not_reproduced",
             "selftests/error",
         ] {
-            for file in spec_files(Path::new(dir)).unwrap() {
+            for file in get_spec_files(Path::new(dir)).unwrap() {
                 let text = fs::read_to_string(&file).unwrap();
                 assert_eq!(format_text(&text), text, "{}", file.display());
             }

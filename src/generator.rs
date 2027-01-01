@@ -934,7 +934,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
-    use crate::input::spec_files;
+    use crate::input::get_spec_files;
 
     /// Almost every statement, with names as long as possible.
     const EVERYTHING: &str = include_str!("../testdata/everything.ospec.txt");
@@ -1025,7 +1025,7 @@ mod tests {
             "selftests/not_reproduced",
             "selftests/error",
         ] {
-            for file in spec_files(Path::new(dir)).unwrap() {
+            for file in get_spec_files(Path::new(dir)).unwrap() {
                 texts.push(std::fs::read_to_string(file).unwrap());
             }
         }
