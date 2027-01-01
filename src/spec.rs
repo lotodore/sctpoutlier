@@ -605,11 +605,6 @@ impl Spec {
         let Some((_, stack)) = next_header("testobj") else {
             if let Some(Line { number, text }) = lines.peek() {
                 let key = text.split(' ').next().unwrap_or_default();
-                if key == "repeat" {
-                    bail!(
-                        "line {number}: remove `repeat` from the header and use `cargo outlier run <test> --repeat <n>`"
-                    );
-                }
                 if matches!(key, "affected" | "fixed" | "flags") {
                     ensure!(text != key, "line {number}: `{key}` needs a value");
                     bail!(
@@ -2524,7 +2519,6 @@ mod tests {
             ("flags race  race", "occurs twice"),
             ("flags race unknown", "unknown flag `unknown`"),
             ("flags race,race", "unknown flag"),
-            ("repeat 50", "--repeat <n>"),
         ] {
             let error = with_metadata(&format!("{fields}\n"), Stack::Dcsctp).unwrap_err();
             assert!(
