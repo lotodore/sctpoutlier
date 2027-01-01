@@ -13,7 +13,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::generator::{File, generate as generate_files, locked_dcsctp_release};
-use crate::input::{self, LoadedSpec, TESTSPECS};
+use crate::input::{self, LoadedSpec};
 use crate::spec::{Addresses, DSL_VERSION, Stack, Version};
 
 const GENERATED: &str = "generated";
@@ -41,9 +41,8 @@ pub struct Test {
 }
 
 impl Test {
-    /// Loads a test from `testspecs`, by default for the stack it was made for.
-    pub fn load(name: &str, stack: Option<Stack>) -> Result<Self> {
-        Self::load_file(&input::spec_file(name)?, stack, Path::new(GENERATED))
+    pub fn load(file: &Path, stack: Option<Stack>) -> Result<Self> {
+        Self::load_file(file, stack, Path::new(GENERATED))
     }
 
     pub fn load_file(spec_file: &Path, stack: Option<Stack>, root: &Path) -> Result<Self> {
@@ -120,12 +119,24 @@ impl Test {
         self.dir("testlog").join(file)
     }
 
-    /// The arguments of `cargo outlier` that select this test.
+    /// Arguments for a suggested `generate` or `build` command.
     pub fn arguments(&self) -> String {
-        match self.is_cross_check() {
-            true => format!("{} --testobj {}", self.name(), self.stack),
-            false => self.name().to_owned(),
+        let mut file = self.spec_file.to_string_lossy().into_owned();
+        // Even if quoted, a file name like `--all` would be parsed as an option.
+        // Prefix it with `./` so the suggested command treats it as a path.
+        if file.starts_with('-') {
+            file.insert_str(0, "./");
         }
+        if !file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./-".contains(c))
+        {
+            file = format!("'{}'", file.replace('\'', "'\\''"));
+        }
+        if self.is_cross_check() {
+            return format!("{file} --testobj {}", self.stack);
+        }
+        file
     }
 
     /// Returns the code that belongs to the specification.
@@ -207,10 +218,7 @@ pub fn unify(file: &Path, dry_run: bool) -> Result<()> {
         println!("done     converted from version {version} to {DSL_VERSION}");
     }
 
-    let Some(dir) = file.parent().filter(|dir| dir.ends_with(TESTSPECS)) else {
-        return Ok(());
-    };
-    let test = Test::new(loaded, file, &dir.with_file_name(GENERATED));
+    let test = Test::new(loaded, file, Path::new(GENERATED));
     let code = test.code();
     if code.is_dir()
         && !changed_files(&code, &test.expected_files()).is_ok_and(|files| files.is_empty())
@@ -340,8 +348,8 @@ pub fn build(test: &Test, options: &Options) -> Result<()> {
 }
 
 /// Without `--testobj`, clean every supported variant of the same specification.
-pub fn clean(name: &str, stack: Option<Stack>) -> Result<()> {
-    let mut test = Test::load(name, stack)?;
+pub fn clean(file: &Path, stack: Option<Stack>) -> Result<()> {
+    let mut test = Test::load(file, stack)?;
     if stack.is_some() {
         return clean_variant(&test);
     }
@@ -624,6 +632,7 @@ fn run(label: &str, command: &mut Command, dry_run: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::TESTSPECS;
 
     /// A test that runs with every stack.
     const SPEC: &str = "selftests/reproduced/deferred_reset.ospec.txt";

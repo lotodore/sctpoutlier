@@ -1,39 +1,53 @@
-Usage: cargo outlier <command>
+Usage: cargo outlier <command> [arguments] [options]
 
-  language                      describe the language of the specifications
-  check <file.ospec.txt>...     check a specification and print its hash
-  check --all                   check all specifications in testspecs/, and that the code
-                                in generated/testcode/ is exactly what belongs to them
-  unify <file.ospec.txt>...     convert a specification to the current version of the
-                                language, format it and overwrite the file
-  unify --all                   the same for all specifications in testspecs/
-        --dry-run               only print the result
-  generate <test>... | --all    generate the code of a test
-  build <test>... | --all       build diagtool and testobject of a test, and generate
-                                the code if there is none yet
+Choose either file paths or --all
+
+  <file>...  Pass one or more paths to test specifications. Any file name works.
+             cargo outlier build draft.ospec.txt ../examples/demo
+
+  --all      Process ./testspecs/*.ospec.txt in file name order.
+             Run from the parent of testspecs/. Subdirectories are skipped.
+             cargo outlier build --all
+
+Commands
+
+  language                      print the language reference
+  check <file>...               check each file and print its SHA-256 hash
+  check --all                   check the specifications and verify that
+                                generated/testcode/ matches what generate --all
+                                would produce
+  unify <file>... | --all       convert each specification to the current
+                                language version, format it and overwrite it
+        --dry-run               print the result without changing the files
+  generate <file>... | --all    generate the code for each test
+  build <file>... | --all       generate missing code and build the diagtool
+                                and testobject for each test
         --usrsctp <prefix>      location of usrsctp
-        --dcsctp <directory>    source code of dcsctp to use instead of the version
-                                from crates.io
-        --cppdcsctp <directory> location of cppdcsctp, see tools/build-cppdcsctp.sh
-        --dry-run               only print the commands
-  run <test>... | --all         run a test that has been built
+        --dcsctp <directory>    use local dcsctp sources in place of the
+                                version from crates.io
+        --cppdcsctp <directory> location of cppdcsctp, see
+                                tools/build-cppdcsctp.sh
+        --dry-run               print build commands without running them
+                                (missing code is still generated)
+  run <file>... | --all         run the selected tests (build them first)
         --repeat <n>            runs per test, 1 to 100000 (default 1)
-        --expect reproduced     exit code 0 if the bug occurs at least once (default)
-        --expect fixed          exit code 0 if the bug does not occur
-  clean <test>...               delete programs and logs of a test, also those of
-                                the cross-checks
-  selftest                      check sctpoutlier itself, in its own directory. Uses
-                                dcsctp, which needs no C or C++ compiler, or the
-                                implementation selected with --testobj
+        --expect reproduced     exit 0 if the bug occurs at least once (default)
+        --expect fixed          exit 0 if the bug never occurs
+  clean <file>... | --all       delete programs, build directories, logs and
+                                cross-check code for the selected tests
+  selftest                      check sctpoutlier in its own directory using
+                                dcsctp (Rust only) or the implementation
+                                selected with --testobj
         --usrsctp <prefix>      location of usrsctp
         --dcsctp <directory>    source code of dcsctp
         --cppdcsctp <directory> location of cppdcsctp
 
   --testobj usrsctp|dcsctp|cppdcsctp
-                                implementation in the testobject. dcsctp is written in
-                                Rust, cppdcsctp is the C++ implementation of WebRTC.
-                                Without this option, generate, build and run use the
-                                one in the header of the specification
+                                select the SCTP implementation. dcsctp uses
+                                Rust and cppdcsctp is WebRTC's C++ version.
+                                By default, generate, build and run use the
+                                testobj in the header, and clean covers all
+                                supported implementations.
 
 Exit codes: 0 expectation met, 1 expectation not met, 2 error
 

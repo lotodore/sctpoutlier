@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::spec::{DSL_VERSION, Spec};
@@ -41,8 +41,15 @@ impl LoadedSpec {
 
     /// Convert older versions on every command. Only `unify` also formats current files.
     fn read(path: &Path, unify: bool) -> Result<Self> {
-        let input =
-            fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let input = match fs::read_to_string(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                bail!(
+                    "{}: file not found. Please pass the file name of the test specification.",
+                    path.display()
+                )
+            }
+            result => result.with_context(|| format!("cannot read {}", path.display()))?,
+        };
         let converted_from = converter::old_version(&input);
         let lines = match converted_from {
             Some(version) => {
@@ -57,13 +64,6 @@ impl LoadedSpec {
             ),
             None => path.display().to_string(),
         })?;
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let expected = format!("{}{SPEC_SUFFIX}", spec.name);
-        ensure!(
-            file == expected,
-            "{}: the file name must be `{expected}`",
-            path.display()
-        );
         spec.print_warnings(path);
         let formatted = (unify || converted_from.is_some()).then(|| formatter::format(&lines));
         let changed = formatted.as_ref().is_some_and(|text| text != &input);
@@ -126,47 +126,35 @@ pub fn check(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Keep the first occurrence of each input in command-line order.
-pub fn deduplicate(names: &mut Vec<String>, by_path: bool) {
-    if names.len() < 2 {
-        return;
-    }
-    let mut inputs = HashSet::new();
-    names.retain(|name| {
-        let path = Path::new(name);
-        let key = if by_path {
-            path.canonicalize().unwrap_or_else(|_| path.to_owned())
-        } else {
-            path.to_owned()
-        };
-        inputs.insert(key)
-    });
+pub enum Selection {
+    All,
+    Paths(Vec<PathBuf>),
 }
 
-/// The specifications in the current directory (an empty path) or in another one.
-fn testspecs_in(dir: &Path) -> Result<PathBuf> {
-    let testspecs = dir.join(TESTSPECS);
+impl Selection {
+    /// Keep the first spelling of each explicit path in command-line order.
+    pub fn resolve(self) -> Result<Vec<PathBuf>> {
+        let Self::Paths(mut files) = self else {
+            let files = all_spec_files(Path::new(""))?;
+            ensure!(!files.is_empty(), "no specifications found in {TESTSPECS}/");
+            return Ok(files);
+        };
+        if files.len() > 1 {
+            let mut seen = HashSet::new();
+            files.retain(|path| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())));
+        }
+        Ok(files)
+    }
+}
+
+/// Only `--all` looks for specifications in `testspecs/`.
+pub fn all_spec_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let testspecs = root.join(TESTSPECS);
     ensure!(
         testspecs.is_dir(),
         "there is no directory `{TESTSPECS}` here. SCTP tests, and how to write one: {SPECS}"
     );
-    Ok(testspecs)
-}
-
-pub fn spec_file(name: &str) -> Result<PathBuf> {
-    Ok(testspecs_in(Path::new(""))?.join(format!("{name}{SPEC_SUFFIX}")))
-}
-
-/// The names of all tests in `testspecs`.
-pub fn all_tests() -> Result<Vec<String>> {
-    let files = all_spec_files(Path::new(""))?;
-    let names = files.iter().filter_map(|f| f.file_name()?.to_str());
-    let names = names.filter_map(|name| name.strip_suffix(SPEC_SUFFIX));
-    Ok(names.map(str::to_owned).collect())
-}
-
-pub fn all_spec_files(root: &Path) -> Result<Vec<PathBuf>> {
-    spec_files(&testspecs_in(root)?)
+    spec_files(&testspecs)
 }
 
 /// All specifications in a directory, sorted by name.
@@ -174,7 +162,7 @@ pub fn spec_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
         let path = entry?.path();
-        if path.to_string_lossy().ends_with(SPEC_SUFFIX) {
+        if path.to_string_lossy().ends_with(SPEC_SUFFIX) && path.is_file() {
             files.push(path);
         }
     }

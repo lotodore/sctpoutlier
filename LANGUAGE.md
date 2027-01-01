@@ -1,7 +1,8 @@
 # Test specifications
 
-The language of the files `testspecs/<test>.ospec.txt`. `cargo outlier check <file>` checks
-one of them, `cargo outlier language` prints this text.
+This reference describes the language of the SCTP test specifications.
+`cargo outlier check <file>` checks a specification. `cargo outlier language`
+prints this reference.
 
 ## Structure
 
@@ -37,11 +38,12 @@ check   testobj   no sctp.message of=old     # what this condition means
 - **Chunks and messages.** The diagtool works with packets, so it sends and expects
   `sctp.data`. The testobject is an application, so it sends and receives an
   `sctp.message`.
-- **Names.** The file has the same name as the test. By convention, a test about an
-  implementation starts with its name, because numbers are only unique within one
-  project: `usrsctp_issue<number>` for an issue, `usrsctp_pr<number>` for a pull
-  request, `usrsctp_<short name>` for anything else, and the same with `dcsctp` and
-  `cppdcsctp`. Nothing checks this. `link` is optional and can be any link.
+- **Names.** The `test` line names the test.
+  By convention, the test name starts with the name of the SCTP implementation because issue
+  numbers are only unique within one project. Use `usrsctp_issue<number>` for an
+  issue, `usrsctp_pr<number>` for a pull request, `usrsctp_<short name>` for
+  anything else, and the same with `dcsctp` and `cppdcsctp`. Nothing checks this.
+  `link` is optional and can be any link.
 - **Steps.** Lines without an empty line or a comment between them form a step. The
   comment directly above a step is copied into the code as its explanation. Write
   it for somebody who does not know SCTP well: what happens and why it is needed.
@@ -50,10 +52,10 @@ check   testobj   no sctp.message of=old     # what this condition means
 - Other comments are only for readers of the specification.
 - **Implementation.** The header ends with `testobj` and the implementation the test was
   made for: `usrsctp` (C), `dcsctp` (Rust crate) or `cppdcsctp` (the C++ version of dcsctp
-  in WebRTC). `--testobj` replaces it when the test is built and run. The explanations are
-  about this implementation. The generator nevertheless creates the code for all
-  implementations. The README and the heads of the code files say that the other ones are
-  only a cross-check. What is said about dcsctp below applies to both versions of it.
+  in WebRTC). By default, `generate`, `build` and `run` use this implementation.
+  Use `--testobj` to select another one for a cross-check. The generated README and
+  source files mark this variant as a cross-check because the explanations refer to
+  the original implementation. What is said about dcsctp below applies to both versions.
 - **Authors.** `authors`, directly below `title`, is optional and names who wrote the
   specification, also an AI and its model: `authors <name> and <model>`. The README names
   them, and the diagtool prints them in its first line, together with the copyright of

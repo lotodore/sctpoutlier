@@ -27,8 +27,7 @@ Requires Rust.
 cargo install --git https://github.com/lotodore/sctpoutlier sctpoutlier
 ```
 
-This installs `cargo outlier`. It works in every directory that contains `testspecs/`, and
-writes everything to `generated/`.
+This installs `cargo outlier`. `outlier` outputs code, programs and logs to `generated/`.
 
 ## Run an example
 
@@ -36,13 +35,13 @@ writes everything to `generated/`.
 
 This self-test sends message `#1` and skips message `#0`.
 
-Save [undelivered.ospec.txt](selftests/reproduced/undelivered.ospec.txt) in a folder
-called `testspecs/`. Run these commands from the parent directory.
+Save [undelivered.ospec.txt](selftests/reproduced/undelivered.ospec.txt) to the current
+directory and run the following commands.
 
 ```sh
-cargo outlier check testspecs/undelivered.ospec.txt
-cargo outlier build undelivered
-cargo outlier run undelivered
+cargo outlier check undelivered.ospec.txt
+cargo outlier build undelivered.ospec.txt
+cargo outlier run undelivered.ospec.txt
 ```
 
 Look for `RESULT: REPRODUCED`. The sender receives a selective acknowledgement (`SACK`),
@@ -51,10 +50,26 @@ SCTP implementations are expected to hold message `#1` while they wait for messa
 
 ## Commands
 
-To [write your own test](https://github.com/lotodore/sctpoutlier-specs#write-your-own-test),
-save the specification as `testspecs/<test>.ospec.txt`. Its header names the implementation
-to test. `check` validates the file. `build` takes the test name, generates any missing
-code and builds both programs.
+In order to [write your own test](https://github.com/lotodore/sctpoutlier-specs#write-your-own-test),
+save the specification under any file name in any directory. Pass one or more paths
+to `check`, `unify`, `generate`, `build`, `run` or `clean`. For a file called
+`draft.ospec.txt`, use `cargo outlier check draft.ospec.txt` and
+`cargo outlier build draft.ospec.txt`.
+
+All six commands also accept `--all` in place of file paths. For example,
+`cargo outlier build --all` builds the tests specified by `testspecs/*.ospec.txt`.
+Run it from the directory containing `testspecs/`. The command processes files in
+file name order and skips subdirectories.
+
+`cargo outlier check <file>` checks the specification and prints its SHA-256 hash.
+`cargo outlier check --all` checks the specifications and compares `generated/testcode/`
+with what `cargo outlier generate --all` would produce. It reports missing or changed
+files and test directories that no longer belong to any specification.
+
+The `test` and `testobj` lines in the file specify the test name and SCTP implementation.
+`generate` outputs the code for that test. `build` generates any missing code and builds
+both programs. Use the same working directory for `build`, `run` and `clean` so they
+share the same `generated/` directory.
 
 `cargo outlier language` prints the [language reference](LANGUAGE.md).
 [CODEGEN.md](CODEGEN.md) explains how to add a statement or an implementation.
@@ -76,9 +91,6 @@ on the others. The self-test above expects `REPRODUCED` on all three.
 version of an implementation. If the header of a specification names a version with the bug
 (`affected`), `build` prints whether it has found the same one.
 
-`cargo outlier check --all` checks that the code in `generated/testcode/` is exactly what
-belongs to the specifications.
-
 A specification for an older version of the language is converted automatically, without
 changing the file. `cargo outlier unify <file>` overwrites the file with the converted and
 formatted specification. If it already has the current version, it is only formatted.
@@ -99,8 +111,8 @@ sh build-cppdcsctp.sh ~/cppdcsctp
 Everything is written to `~/cppdcsctp`. `build` needs this directory, `run` does not:
 
 ```
-cargo outlier build undelivered --testobj cppdcsctp --cppdcsctp ~/cppdcsctp
-cargo outlier run undelivered --testobj cppdcsctp
+cargo outlier build undelivered.ospec.txt --testobj cppdcsctp --cppdcsctp ~/cppdcsctp
+cargo outlier run undelivered.ospec.txt --testobj cppdcsctp
 ```
 
 Instead of `--cppdcsctp`, the environment variable `CPPDCSCTP_PREFIX` can contain the

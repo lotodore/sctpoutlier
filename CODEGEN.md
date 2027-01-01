@@ -1,8 +1,9 @@
 # Code generation
 
-`cargo outlier generate <test>` turns `testspecs/<test>.ospec.txt` into the files in
-`generated/testcode/<implementation>/<test>/`, for the implementation in its header. No
-AI is involved, the same specification always results in the same code.
+`cargo outlier generate <file>` turns a test specification into the files in
+`generated/testcode/<implementation>/<test>/`. The specification header specifies the SCTP
+implementation to be used and the test name. No AI is involved.
+The same specification always results in the same code.
 
 With `--testobj`, `generate` and `build` write the code for a different implementation,
 a cross-check. It is in `generated/crosscheck/` and not part of the repository.

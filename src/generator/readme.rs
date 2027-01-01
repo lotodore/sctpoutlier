@@ -160,11 +160,10 @@ mod tests {
     }
 
     #[test]
-    fn names_the_specification() {
-        // Not a link, which would be broken if the directory is passed on alone.
+    fn names_the_test_without_assuming_a_file_name() {
         let text = readme(&spec(), Stack::Dcsctp);
-        assert!(text.contains(" from\n`testspecs/small.ospec.txt`. "));
-        assert!(!text.contains("../"));
+        assert!(text.contains(" for the test\n`small`. "));
+        assert!(!text.contains("testspecs/"));
     }
 
     #[test]
