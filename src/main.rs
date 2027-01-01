@@ -25,6 +25,16 @@ use spec::Stack;
 
 const LANGUAGE: &str = include_str!("../LANGUAGE.md");
 
+fn parse_repeat(text: &str) -> Result<u32> {
+    const MAX_REPEAT: u32 = 100_000;
+    text.parse()
+        .ok()
+        .filter(|count| (1..=MAX_REPEAT).contains(count))
+        .with_context(|| {
+            format!("--repeat: expected an integer from 1 to {MAX_REPEAT}, got `{text}`")
+        })
+}
+
 fn main() -> ExitCode {
     match execute() {
         Ok(code) => code,
@@ -58,11 +68,7 @@ fn execute() -> Result<ExitCode> {
             Long("dcsctp") => options.dcsctp = Some(PathBuf::from(args.value()?)),
             Long("cppdcsctp") => options.cppdcsctp = Some(PathBuf::from(args.value()?)),
             Long("testobj") => stack = Some(args.value()?.parse::<Stack>()?),
-            Long("repeat") => {
-                repeat = spec::parse_repeat(&args.value()?.string()?)
-                    .context("--repeat")?
-                    .get();
-            }
+            Long("repeat") => repeat = parse_repeat(&args.value()?.string()?)?,
             Long("expect") => expect = args.value()?.parse()?,
             Short('h') | Long("help") => {
                 println!("{usage}");
@@ -134,4 +140,15 @@ fn execute() -> Result<ExitCode> {
         None => println!("{usage}"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeat_accepts_both_limits() {
+        assert_eq!(parse_repeat("1").unwrap(), 1);
+        assert_eq!(parse_repeat("100000").unwrap(), 100_000);
+    }
 }

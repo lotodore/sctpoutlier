@@ -52,7 +52,7 @@ fn unify_preserves_optional_metadata_and_check_hashes_the_whole_file() {
     fs::create_dir(&dir).unwrap();
     let file = "demo.ospec.txt";
     let expected = "sctpoutlier 2\ntest    demo\ntitle   Demo\n\
-                    fixed   1.2.3\nflags   race\nrepeat  50\ntestobj usrsctp\n\n\
+                    fixed   1.2.3\nflags   race\ntestobj usrsctp\n\n\
                     setup   testobj   role=server\nsetup   diagtool  sctp.init\nconnect diagtool\n";
     let input = expected.replace("   ", " ").replace("  ", " ");
     fs::write(dir.join(file), input).unwrap();

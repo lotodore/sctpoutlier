@@ -65,15 +65,14 @@ check   testobj   no sctp.message of=old     # what this condition means
   cppdcsctp, its commands also download it if it is not the one used by default. `build`
   compares it with the version it has found, as far as this is known. This is only
   information and never an error. A cross-check ignores `affected`.
-- **Metadata for external scripts.** The optional fields `fixed`, `flags` and `repeat`
-  go immediately before `testobj`. Use each at most once, in the order shown.
-  If present, `affected` precedes all three.
+- **Metadata for external scripts.** The optional fields `fixed` and `flags` go
+  immediately before `testobj`. Use each at most once, in the order shown.
+  If present, `affected` precedes both.
 
   ```
   affected 1.2.2
   fixed    1.2.3
   flags    race
-  repeat   50
   testobj  usrsctp
   ```
 
@@ -81,16 +80,10 @@ check   testobj   no sctp.message of=old     # what this condition means
     rules as `affected`. For `cppdcsctp`, use a full WebRTC commit ID.
   - `flags` lists one or more distinct flags separated by spaces. The only flag
     currently defined is `race` for a race condition.
-  - `repeat` specifies the number of runs per test. Both `repeat` and `--repeat`
-    accept integers from 1 to 100000.
 
-  `cargo outlier check` validates these three fields and `unify` preserves them.
-  External scripts decide which versions and run counts to use. The tool never
-  downloads the `fixed` version or checks whether it contains the fix.
-
-  With the header above, `cargo outlier run` still runs the test once. To run it
-  50 times, pass `--repeat 50`. The hash covers the entire specification,
-  including the header.
+  `cargo outlier check` validates both fields and `unify` preserves them.
+  The tool never downloads the `fixed` version or checks whether it contains
+  the fix. The hash covers the entire specification, including the header.
 - **Actors.** `diagtool` and `testobj` work through their own lines from top to
   bottom, independently of each other. They only wait for each other at a `sync`.
   There is exactly one of each. `testobj2`, `diagtool2` and so on are reserved for

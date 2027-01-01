@@ -9,7 +9,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem;
-use std::num::NonZeroU32;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
@@ -27,8 +26,6 @@ use crate::converter::{Line, lines};
 
 pub const DSL_VERSION: u32 = 2;
 
-/// Maximum number of runs per test, both in the header and on the command line.
-const MAX_REPEAT: u32 = 100_000;
 /// Names become identifiers and message texts. The limit keeps lines short.
 const MAX_NAME_LENGTH: usize = 20;
 /// More streams in one reset would not fit into one line of the generated code.
@@ -137,7 +134,6 @@ pub struct Spec {
     // For external scripts only. Keep these in the comparison before and after `unify`.
     fixed: Option<Version>,
     flags: Vec<Flag>,
-    repeat: Option<NonZeroU32>,
     /// The stack of the default testobject, the one the test was made for. The test
     /// can also be run with a different one.
     pub stack: Stack,
@@ -201,13 +197,6 @@ fn parse_flags(text: &str) -> Result<Vec<Flag>> {
         flags.push(flag);
     }
     Ok(flags)
-}
-
-pub fn parse_repeat(text: &str) -> Result<NonZeroU32> {
-    text.parse::<NonZeroU32>()
-        .ok()
-        .filter(|count| count.get() <= MAX_REPEAT)
-        .with_context(|| format!("expected an integer from 1 to {MAX_REPEAT}, got `{text}`"))
 }
 
 /// Text of a comment, one string per paragraph and without line breaks.
@@ -613,18 +602,18 @@ impl Spec {
             .map(|(line, text)| parse_flags(text).with_context(|| format!("line {line}")))
             .transpose()?
             .unwrap_or_default();
-        let repeat = next_header("repeat")
-            .map(|(line, text)| {
-                parse_repeat(text).with_context(|| format!("line {line}: `repeat`"))
-            })
-            .transpose()?;
         let Some((_, stack)) = next_header("testobj") else {
             if let Some(Line { number, text }) = lines.peek() {
                 let key = text.split(' ').next().unwrap_or_default();
-                if matches!(key, "affected" | "fixed" | "flags" | "repeat") {
+                if key == "repeat" {
+                    bail!(
+                        "line {number}: remove `repeat` from the header and use `cargo outlier run <test> --repeat <n>`"
+                    );
+                }
+                if matches!(key, "affected" | "fixed" | "flags") {
                     ensure!(text != key, "line {number}: `{key}` needs a value");
                     bail!(
-                        "line {number}: `{key}` is repeated or out of order. Use `affected`, `fixed`, `flags` and `repeat` at most once in this order"
+                        "line {number}: `{key}` is repeated or out of order. Use `affected`, `fixed` and `flags` at most once in this order"
                     );
                 }
             }
@@ -701,7 +690,6 @@ impl Spec {
             affected,
             fixed,
             flags,
-            repeat,
             stack,
             addresses: state.addresses,
             description,
@@ -2520,15 +2508,10 @@ mod tests {
     fn accepts_each_combination_of_optional_metadata() {
         for fixed in ["", "fixed 1.2.3\n"] {
             for flags in ["", "flags race\n"] {
-                for count in [None, Some(1), Some(100), Some(100_000)] {
-                    let repeat = count.map(|n| format!("repeat {n}\n")).unwrap_or_default();
-                    let fields = format!("{fixed}{flags}{repeat}");
-                    let spec = with_metadata(&fields, Stack::Usrsctp).unwrap();
-                    let version = (!fixed.is_empty()).then(|| Version::Release("1.2.3".into()));
-                    assert_eq!(spec.fixed, version);
-                    assert_eq!(spec.flags.contains(&Flag::Race), !flags.is_empty());
-                    assert_eq!(spec.repeat.map(NonZeroU32::get), count);
-                }
+                let spec = with_metadata(&format!("{fixed}{flags}"), Stack::Usrsctp).unwrap();
+                let version = (!fixed.is_empty()).then(|| Version::Release("1.2.3".into()));
+                assert_eq!(spec.fixed, version);
+                assert_eq!(spec.flags.contains(&Flag::Race), !flags.is_empty());
             }
         }
     }
@@ -2541,14 +2524,7 @@ mod tests {
             ("flags race  race", "occurs twice"),
             ("flags race unknown", "unknown flag `unknown`"),
             ("flags race,race", "unknown flag"),
-            ("repeat", "needs a value"),
-            ("repeat abc", "integer"),
-            ("repeat 0", "1 to 100000"),
-            ("repeat 100001", "1 to 100000"),
-            ("repeat 4294967296", "1 to 100000"),
-            ("repeat -1", "integer"),
-            ("repeat 1.5", "integer"),
-            ("repeat 1 2", "integer"),
+            ("repeat 50", "--repeat <n>"),
         ] {
             let error = with_metadata(&format!("{fields}\n"), Stack::Dcsctp).unwrap_err();
             assert!(
@@ -2556,14 +2532,14 @@ mod tests {
                 "{error}"
             );
         }
-        for field in ["fixed 1.2", "flags race", "repeat 2"] {
+        for field in ["fixed 1.2", "flags race"] {
             let error = with_metadata(&format!("{field}\n{field}\n"), Stack::Dcsctp).unwrap_err();
             assert!(
                 error.starts_with("line 5:") && error.contains("repeated"),
                 "{error}"
             );
         }
-        let error = with_metadata("repeat 2\nfixed 1.2\n", Stack::Dcsctp).unwrap_err();
+        let error = with_metadata("flags race\nfixed 1.2\n", Stack::Dcsctp).unwrap_err();
         assert!(
             error.starts_with("line 5:") && error.contains("order"),
             "{error}"
